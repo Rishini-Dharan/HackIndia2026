@@ -36,9 +36,13 @@ const fire = ms => {
 }
 const state = () => store.getState()
 
+// React's development mode connects twice.
+state().connect()
 state().connect()
 sockets.at(-1).onclose()
+sockets.at(-2).onclose()
 assert.ok(state().isMockMode, 'a failed connection starts the sandbox')
+assert.ok(state().isConnected, 'the sandbox stays usable when an older connection fails too')
 
 for (const stage of ['attack', 'triage', 'comparison', 'block', 'false_positive', 'report']) {
   state().triggerDemoStage(stage)
@@ -99,6 +103,16 @@ assert.doesNotMatch(JSON.stringify(state().activeWorkspace), /is contained|Neutr
 state().sendAction({ action: 'isolate_ip', ips: ['45.33.12.99'], strategy: 'block' })
 fire(1500)
 assert.equal(state().activeWorkspace.status, 'neutralized', 'the source can be contained again')
+
+state().dismissCase()
+state().sendAction({ action: 'simulate_attack' })
+tick()
+fire(800)
+state().sendAction({ action: 'isolate_ip', ips: ['45.33.12.99'], strategy: 'block' })
+state().sendAction({ action: 'unblock_ip', ips: ['45.33.12.99'] })
+fire(1500)
+assert.ok(state().activeWorkspace, 'the case is open')
+assert.notEqual(state().activeWorkspace.status, 'neutralized', 'a rule removed at once does not close the case')
 
 process.stdout.write('Sandbox walkthrough and switch to live work\n')
 process.exit(0)

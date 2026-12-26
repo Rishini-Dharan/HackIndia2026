@@ -51,6 +51,7 @@ def test_a_slow_visitor_is_told_once_how_many_events_were_skipped(monkeypatch):
             sock.gate.set()
             await asyncio.wait(main._deliveries.values())
         await fall_behind()
+        assert "skipped" in sock.sent[-1]["content"]  # told at once, even if no more batches follow
         await main.ingest(batch)
         await fall_behind()  # soon after the first notice
         await main.ingest(batch)
