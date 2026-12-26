@@ -16,12 +16,15 @@ from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from ml_detector import MLAnomalyDetector
+from models import ContainmentRule
+from settings import settings
 
 DEFAULT_CLIENT_ID = "_default"
 CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
-IDLE_SESSION_TTL_SECONDS = 3600
+IDLE_SESSION_TTL_SECONDS = settings.idle_session_seconds
 
 
 @dataclass
@@ -35,7 +38,6 @@ class Session:
     case_id: str = ""
     # simulation and containment (anomaly_simulator)
     is_attack_active: bool = False
-    proactive_triggered: bool = False
     blocked_ips: set = field(default_factory=set)
     mitigation_time: float | None = None
     recent_events: deque = field(default_factory=lambda: deque(maxlen=1000))
@@ -43,7 +45,28 @@ class Session:
     last_seen: float = field(default_factory=time.time)
     chat_times: deque = field(default_factory=deque)
     detections_by_src: dict = field(default_factory=dict)
-    attack_family: str | None = None  # UNSW-NB15 family replayed by the current simulated attack  # src ip -> recent detection times  # recent chat messages, for rate limiting
+    attack_family: str | None = None  # UNSW-NB15 family replayed by the current simulated attack
+    sim_attacker: str = "45.33.12.99"  # source address of the current simulated attack
+    containment: dict[str, ContainmentRule] = field(default_factory=dict)  # blocked_ips holds the same keys
+    expired_rules: list[str] = field(default_factory=list)  # expired, visitor not told yet
+    # investigation bookkeeping
+    last_case_id: str = ""
+    last_save_time: datetime = datetime.min.replace(tzinfo=timezone.utc)
+    hypothesis: str = ""  # as first detected, kept for reports
+    case_status: str = ""  # "", active, neutralized or false_positive
+    actions_taken: list = field(default_factory=list)
+    pending_cases: dict = field(default_factory=dict)  # src ip -> (time, event), seen while another case is open
+    dismissed: dict = field(default_factory=dict)  # src ip -> time the operator dismissed it
+    acknowledged: set = field(default_factory=set)  # incident ids
+    pending_saves: set = field(default_factory=set)  # memory writes still running
+    pending_history: set = field(default_factory=set)  # low-priority writes still queued or running
+    events_seen: int = 0
+    detections_seen: int = 0
+    # connection and limits
+    connections: int = 0
+    client_ip: str | None = None
+    action_times: deque = field(default_factory=deque)
+    agent_mode: dict | None = None  # what answered this visitor's last message
 
 
 SESSIONS: dict[str, Session] = {}
@@ -58,10 +81,11 @@ def normalize_client_id(raw: str | None) -> str:
 def get_or_create(client_id: str) -> Session:
     sess = SESSIONS.get(client_id)
     if sess is None:
+        _enforce_session_cap()
         sess = SESSIONS[client_id] = Session(client_id=client_id)
         with use_session(sess):
-            import ws_handler
-            ws_handler.reset_current_workspace()
+            import workspace
+            workspace.reset_current_workspace()
     sess.last_seen = time.time()
     return sess
 
@@ -84,18 +108,54 @@ def use_session(sess: Session):
         _current.reset(token)
 
 
-CHATS_PER_MINUTE = 10
+CHATS_PER_MINUTE = settings.chats_per_minute
+ACTIONS_PER_MINUTE = settings.actions_per_minute
+# A client id is chosen by the browser, so the per-visitor limit alone can be reset
+# by picking a new one. This second limit follows the network address.
+CHATS_PER_MINUTE_PER_IP = settings.chats_per_minute_per_ip
+MAX_SESSIONS = settings.max_sessions
+_ip_chat_times: dict[str, deque] = {}
+
+
+def _has_room(times: deque, limit: int, now: float) -> bool:
+    while times and now - times[0] > 60:
+        times.popleft()
+    return len(times) < limit
 
 
 def allow_chat(sess: "Session", now: float | None = None) -> bool:
-    """Per-visitor limit on chat messages that reach the planner."""
+    """Limit chat messages per visitor and, when the address is known, per address."""
     now = time.time() if now is None else now
-    while sess.chat_times and now - sess.chat_times[0] > 60:
-        sess.chat_times.popleft()
-    if len(sess.chat_times) >= CHATS_PER_MINUTE:
+    if not _has_room(sess.chat_times, CHATS_PER_MINUTE, now):
         return False
+    if sess.client_ip:
+        if len(_ip_chat_times) > 5000:
+            for ip in [ip for ip, t in _ip_chat_times.items() if not t or now - t[-1] > 60]:
+                del _ip_chat_times[ip]
+        by_ip = _ip_chat_times.setdefault(sess.client_ip, deque())
+        if not _has_room(by_ip, CHATS_PER_MINUTE_PER_IP, now):
+            return False
+        by_ip.append(now)
     sess.chat_times.append(now)
     return True
+
+
+def allow_action(sess: "Session", now: float | None = None) -> bool:
+    now = time.time() if now is None else now
+    if not _has_room(sess.action_times, ACTIONS_PER_MINUTE, now):
+        return False
+    sess.action_times.append(now)
+    return True
+
+
+def _enforce_session_cap():
+    """Drop the longest-idle disconnected sessions once MAX_SESSIONS is reached."""
+    if len(SESSIONS) < MAX_SESSIONS:
+        return
+    idle = sorted((s for c, s in SESSIONS.items() if c != DEFAULT_CLIENT_ID and s.connections == 0),
+                  key=lambda s: s.last_seen)
+    for s in idle[:max(1, MAX_SESSIONS // 10)]:
+        del SESSIONS[s.client_id]
 
 
 def evict_idle(connected_client_ids: set[str]):

@@ -152,6 +152,7 @@ export default function ChatCanvas() {
 function MessageBubble({ message }: { message: ChatMessage }) {
   const isUser = message.role === 'user'
   const activeWorkspace = useWebSocketStore((s) => s.activeWorkspace)
+  const inlineWidgets = (message.widgets ?? []).filter(w => !activeWorkspace || w.component === 'VerdictPrompt')
 
   return (
     <div className="space-y-3">
@@ -172,10 +173,10 @@ function MessageBubble({ message }: { message: ChatMessage }) {
       </div>
       )}
 
-      {/* Render inline widgets attached to this message (only if not in split workspace) */}
-      {!activeWorkspace && message.widgets && message.widgets.length > 0 && (
+      {/* In split view the workspace shows the widgets, except questions, which stay under their message. */}
+      {inlineWidgets.length > 0 && (
         <div className="space-y-3 pl-0">
-          {message.widgets.map(widget => (
+          {inlineWidgets.map(widget => (
             <div key={widget.id} className="widget-enter">
               <WidgetRenderer descriptor={widget} />
             </div>

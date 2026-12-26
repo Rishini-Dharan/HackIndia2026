@@ -23,3 +23,7 @@ services:
         sync: false
       - key: CORS_ORIGINS
         value: https://rishini-dharan.github.io
+      # Proxy header with the visitor's address, for the per-address chat limit. If the
+      # proxy doesn't send it, only the per-visitor limit applies.
+      - key: QG_CLIENT_IP_HEADER
+        value: cf-connecting-ip

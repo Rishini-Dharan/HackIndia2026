@@ -9,18 +9,18 @@
 
 *Recorded on the live site (GitHub Pages → Render backend), not the browser sandbox. Traffic is replayed from UNSW-NB15's held-out test set. The agent builds two widgets from one request, and the map shows no attackers while traffic is normal. Simulate Attack replays one attack family: the gradient-boosted detector opens a PortScan case tagged MITRE T1046, and blocking the source neutralizes it.*
 
-A Java service parses packet telemetry and streams it to a FastAPI hub. A detector trained on NSL-KDD scores each event. When something critical shows up, the backend opens an investigation workspace, and an LLM planner decides which widgets the analyst needs next: traffic, blast-radius graph, triage board, containment controls, or a generated report. The planner emits validated JSON, and a fixed component registry renders it, so the model never writes UI code.
+A Java service parses packet telemetry and streams it to a FastAPI hub. A detector trained on NSL-KDD scores each event. When something critical shows up, the backend opens an investigation workspace, and an LLM planner decides which widgets the analyst needs next: traffic, blast-radius graph, triage board, containment controls, or a generated report. The planner emits JSON that is validated and coerced to each widget's exact shape (`backend/widget_props.py`), and a fixed component registry renders it, so the model never writes UI code.
 
 ## What's real and what's simulated
 
 | Part | Status |
 |---|---|
 | Java ingestion | Real. It parses `ts\|src\|dst\|proto\|port\|bytes\|flags` with a single `charAt` pass and POSTs batches to `/ingest`. The traffic it sends is generated; there is no packet capture. |
-| Detector | Two real models. **Replayed flows** (the live demo): gradient-boosted trees trained on UNSW-NB15 and evaluated in NumPy, AUC 0.94 on the held-out test set; a second small model names the likely attack family (67% accurate, so it's shown as *likely*). **Java-ingested events**, which carry no flow features: logistic regression on sliding-window features trained on NSL-KDD, plus a **signature rule** for SMB bulk transfer (NSL-KDD has no ransomware class). A case opens only after 3 detections from the same source within 60 seconds, so one false positive never pages anyone. Detections are tagged with their closest MITRE ATT&CK technique where one fits (a port scan maps to T1046, an exploit to T1190). |
+| Detector | Two real models. **Replayed flows** (the live demo): gradient-boosted trees trained on UNSW-NB15 and evaluated in NumPy, AUC 0.94 on the held-out test set; a second small model names the likely attack family (67% accurate, so it's shown as *likely*). **Java-ingested events**, which carry no flow features: logistic regression on sliding-window features trained on NSL-KDD, plus **signature rules** for what NSL-KDD barely covers: SMB bulk transfer from an external address, and SSH brute force (10 connections from one source to one host within 60 seconds). A case opens only after 3 detections from the same source within 60 seconds, so one false positive never pages anyone. If a second source attacks while a case is open, the agent says so at once and opens its case when the first one closes. Detections are tagged with their closest MITRE ATT&CK technique where one fits (a port scan maps to T1046, an exploit to T1190). |
 | Planner | Real LLM (Groq `openai/gpt-oss-120b` or OpenAI) when a key is set. Without one, a scripted keyword planner answers. The sidebar always shows which one answered, and a failed LLM call never falls back silently. |
 | Memory | Qdrant Cloud on the live demo, so saved cases survive deploys and restarts (checked: a case saved before a full redeploy was restored after it). Locally, an on-disk store (`backend/.qdrant`) is used when `QDRANT_URL` isn't set; `/health` reports which (`memory_store`). Every opened and contained case is saved as a full workspace snapshot; asking the agent to *continue* or *resume* reopens the latest one. Embeddings come from Gemini, or from a deterministic hash when no key is set (the live demo uses the hash). |
 | Hosted demo | **Real backend.** The Pages site connects to the FastAPI backend on Render, and the agent answers with `openai/gpt-oss-120b` on Groq. Telemetry is **real UNSW-NB15 traffic**: 5,000 flows sampled from the dataset's held-out testing set (3,000 normal, 2,000 across five attack families), replayed with their sensor-computed features. Only the IP addresses are assigned at replay time, since the public CSV omits them. *Simulate Attack* replays the attack flows from one source. If the backend is unreachable, the page falls back to a browser sandbox and the sidebar says so. The free Render instance sleeps when idle, so the first load can take up to a minute. |
-| Visitors | Each browser gets a private session (client id in localStorage): its own simulated attack, workspace, blocklist, detector window and saved cases. One visitor's actions, including *clear memory*, never reach another. Chat is rate-limited per visitor (10 messages a minute) and across visitors by Groq's own token budget: the backend reads the remaining-tokens header on every response and stops calling the LLM when the next call wouldn't fit, so the scripted planner answers (and the sidebar says so) before Groq ever returns a 429, so one visitor can't exhaust the shared Groq quota. Real telemetry from the Java ingester feeds every session. |
+| Visitors | Each browser gets a private session (client id in localStorage): its own simulated attack, workspace, blocklist, detector window and saved cases. One visitor's actions, including *clear memory*, never reach another. Chat is rate-limited per visitor (10 messages a minute), per network address when the host reports it (40 a minute), and across visitors by Groq's own token budget: the backend reads the remaining-tokens header on every response and stops calling the LLM when the next call wouldn't fit, so the scripted planner answers (and the sidebar says so) before Groq ever returns a 429, so one visitor can't exhaust the shared Groq quota. Real telemetry from the Java ingester feeds every session. |
 
 ## Numbers
 
@@ -61,9 +61,11 @@ Data: UNSW-NB15 (N. Moustafa and J. Slay, *UNSW-NB15: a comprehensive data set f
 | `openai/gpt-oss-120b`, shorter prompt (live) | 19/20 + 1 malformed tool call | **12/12** |
 | `openai/gpt-oss-20b`, shorter prompt (live fallback) | **20/20** | 11/12 + 1 malformed tool call |
 
+These LLM scores predate two planner changes: saved notes moved out of the system prompt, and answers are capped at `LLM_MAX_OUTPUT_TOKENS`. They haven't been re-measured since.
+
 A *malformed tool call* means the model wrote invalid JSON (a `//` comment inside the arguments) and Groq rejected it. That happens about once per run on either model and either prompt. Live, the planner tries 120b, then 20b, then the scripted planner, so one model's bad call rarely reaches a visitor.
 
-**Capacity.** Groq's free tier meters each model separately at 8,000 tokens a minute. The shorter system prompt cut a call's fixed cost from 1,160 to 831 tokens. Memory context is now capped at three short snippets, and raw chat history is left out. Falling back to `gpt-oss-20b` adds a second budget, so the demo gives roughly twice as many LLM answers per minute before the scripted planner takes over.
+**Capacity.** Groq's free tier meters each model separately at 8,000 tokens a minute. The shorter system prompt cut a call's fixed cost from 1,160 to 831 tokens. The backend calls a model only when a full answer fits in what's left of its budget (`MIN_TOKENS_FOR_CALL`, by default the answer cap plus 1,000 tokens for the prompt). Memory context is now capped at three short snippets, and raw chat history is left out. Falling back to `gpt-oss-20b` adds a second budget, so the demo gives roughly twice as many LLM answers per minute before the scripted planner takes over.
 
 The jump from 16 to 20 came from changing the tool, not the prompt: the planner now returns every widget in one `render_security_widgets` call. With one widget per call, the model made one call and dropped the second view of a two-part request. Free Groq tiers cap tokens per minute, so run the eval with `--delay 10`; a run is marked invalid if any case fell back to the scripted planner.
 
@@ -86,8 +88,10 @@ graph LR
 - `backend/main.py`: WebSocket `/ws/chat`, `POST /ingest`, `/health` (reports planner mode and telemetry source).
 - `backend/ml_detector.py`, `backend/ml/train.py`: detector and training script.
 - `backend/llm_orchestrator.py`: planner, tool schema, `WidgetCall` validation, visible fallback.
-- `backend/ws_handler.py`: actions (isolate, false positive, report), and investigation state saved to Qdrant.
-- `frontend/src/store/useWebSocketStore.ts`: socket state, plus the browser sandbox used when no backend answers.
+- `backend/ws_handler.py`: routes messages to chat commands (`commands.py`), containment (`containment.py`) or the planner.
+- `backend/workspace.py`: the open case, and saving it to and restoring it from Qdrant.
+- `backend/settings.py`: every limit and timing, with its default.
+- `frontend/src/store/useWebSocketStore.ts`: socket state. `sandbox.ts` next to it is the browser sandbox used when no backend answers.
 
 ## Run it
 
@@ -105,6 +109,8 @@ cd telemetry-ingestion && javac TelemetryIngestion.java && java TelemetryIngesti
 
 Optional `.env` in the repo root: `GROQ_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `QDRANT_URL`, `QDRANT_API_KEY`, `LLM_PROVIDER` (`groq`/`openai`/`ollama`/`mock`).
 
+Limits have working defaults in `backend/settings.py`; override one with `QG_<NAME>`, for example `QG_CHATS_PER_MINUTE=20`. `LLM_MAX_OUTPUT_TOKENS` (default 2048) caps each planner answer. Every planner call logs its model, latency and token counts; set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (and `LANGFUSE_HOST` outside the EU region) to send the same numbers to Langfuse. Prompts and answers are never sent there.
+
 ## Tests and reproducing the numbers
 
 ```bash
@@ -114,11 +120,11 @@ python eval/run_eval.py                               # planner eval
 cd telemetry-ingestion && java TelemetryIngestion --bench 2000000
 ```
 
-CI runs the backend tests, compiles and smoke-tests the Java parser, and builds the frontend on every push.
+CI runs the backend tests, compiles and smoke-tests the Java parser, checks the sandbox's false-positive rules against the backend's, and builds the frontend on every push.
 
 ## Deploying the backend
 
-Set `QG_INGEST_TOKEN` on any public deployment (`render.yaml` generates one) and give the same value to the ingester, which sends it as `X-Ingest-Token`. `QG_WS_TOKEN` (frontend: `VITE_WS_TOKEN`) locks the WebSocket for private deployments. Don't set it for the public demo: a token in a static bundle is visible to anyone.
+Set `QG_INGEST_TOKEN` on any public deployment (`render.yaml` generates one) and give the same value to the ingester, which sends it as `X-Ingest-Token`. Docker Compose publishes the backend on `127.0.0.1` only, because its default token is public. `/ingest` checks each event on its own: a bad one is counted in `rejected` and the rest of the batch still goes through. `QG_WS_TOKEN` (frontend: `VITE_WS_TOKEN`) locks the WebSocket for private deployments. Don't set it for the public demo: a token in a static bundle is visible to anyone.
 
 
 `render.yaml` deploys the backend as a Render web service. After it is up, set the repository variable `VITE_WS_URL=wss://<service>.onrender.com/ws/chat` and re-run the Pages workflow, and the live demo will use the real backend instead of the sandbox.

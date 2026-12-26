@@ -393,7 +393,7 @@ export default function ThreatTopology({ props }: { props: Record<string, unknow
                     className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-text hover:bg-white/5 rounded-lg transition-colors cursor-pointer text-left"
                   >
                     <Layers className="w-3.5 h-3.5 text-cyan" />
-                    Analyze Baselines
+                    Compare Baseline
                   </button>
                 </>
               )}
@@ -408,7 +408,7 @@ export default function ThreatTopology({ props }: { props: Record<string, unknow
                   className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-text hover:bg-white/5 rounded-lg transition-colors cursor-pointer text-left"
                 >
                   <Layers className="w-3.5 h-3.5 text-cyan" />
-                  Check Auth Logs
+                  Compare Baseline
                 </button>
               )}
 

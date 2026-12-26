@@ -20,24 +20,20 @@ interface Incident {
 }
 
 export default function IncidentTriageBoard({ props }: { props: Record<string, unknown> }) {
-  const initialIncidents = (props.incidents as Incident[]) || [
-    { id: 'INC-101', title: 'Volumetric DDoS Detected', severity: 'critical', sourceIp: '45.33.12.99', targetIp: '192.168.1.10', timestamp: new Date().toISOString(), status: 'new' },
-    { id: 'INC-102', title: 'Repeated SQLi Attempts', severity: 'high', sourceIp: '185.15.22.1', targetIp: '192.168.1.15', timestamp: new Date(Date.now() - 60000).toISOString(), status: 'new' },
-    { id: 'INC-103', title: 'Anomalous Data Exfiltration', severity: 'medium', sourceIp: '10.0.0.5', targetIp: '198.51.100.22', timestamp: new Date(Date.now() - 180000).toISOString(), status: 'acknowledged' }
-  ]
-
-  const [incidents, setIncidents] = useState<Incident[]>(initialIncidents)
+  const incidents = (props.incidents as Incident[]) || []
+  const [acknowledged, setAcknowledged] = useState<Set<string>>(new Set())
   const sendAction = useWebSocketStore(s => s.sendAction)
+  const blockedIps = useWebSocketStore(s => s.blockedIps)
 
-  const updateStatus = (id: string, newStatus: 'acknowledged' | 'isolated') => {
-    setIncidents(prev => prev.map(inc => inc.id === id ? { ...inc, status: newStatus } : inc))
-    
-    // Notify the backend LLM that we took action on an incident
-    sendAction({
-      action: `incident_${newStatus}`,
-      incidentId: id,
-      notes: `Operator transitioned incident to ${newStatus}`
-    })
+  // "Isolated" follows the containment list, so it is only shown when it is true.
+  const statusOf = (inc: Incident): Incident['status'] =>
+    blockedIps.has(inc.sourceIp) ? 'isolated'
+      : acknowledged.has(inc.id) || inc.status === 'acknowledged' ? 'acknowledged'
+        : 'new'
+
+  const acknowledge = (id: string) => {
+    setAcknowledged(prev => new Set(prev).add(id))
+    sendAction({ action: 'incident_acknowledged', incidentId: id })
   }
 
   const getSeverityColor = (sev: string) => {
@@ -57,11 +53,16 @@ export default function IncidentTriageBoard({ props }: { props: Record<string, u
           Active Incidents
         </h4>
         <span className="text-[10px] bg-deep px-2 py-0.5 rounded-full text-text-dim">
-          {incidents.filter(i => i.status === 'new').length} Needs Attention
+          {incidents.filter(i => statusOf(i) === 'new').length} Needs Attention
         </span>
       </div>
 
       <div className="space-y-3">
+        {incidents.length === 0 && (
+          <p className="py-6 text-center text-xs text-text-dim">
+            No open incidents. A source appears here after three detections.
+          </p>
+        )}
         {incidents.map(inc => (
           <div key={inc.id} className="bg-black/20 border border-white/5 rounded-lg p-3 hover:border-white/10 transition-colors">
             <div className="flex justify-between items-start mb-2">
@@ -80,25 +81,26 @@ export default function IncidentTriageBoard({ props }: { props: Record<string, u
               <div className="text-right">
                 <span className="text-[10px] text-text-muted uppercase tracking-wider block mb-1">Status</span>
                 <span className={`text-[11px] font-medium ${
-                  inc.status === 'new' ? 'text-amber' : 
-                  inc.status === 'isolated' ? 'text-green' : 'text-cyan'
+                  statusOf(inc) === 'new' ? 'text-amber' : 
+                  statusOf(inc) === 'isolated' ? 'text-green' : 'text-cyan'
                 }`}>
-                  {inc.status.toUpperCase()}
+                  {statusOf(inc).toUpperCase()}
                 </span>
               </div>
             </div>
 
-            {inc.status === 'new' && (
+            {statusOf(inc) !== 'isolated' && (
               <div className="flex gap-2 mt-3 pt-3 border-t border-white/5">
-                <button 
-                  onClick={() => updateStatus(inc.id, 'acknowledged')}
-                  className="flex-1 flex items-center justify-center gap-1.5 py-1.5 bg-deep hover:bg-white/5 border border-white/10 rounded text-[11px] font-medium text-text-muted hover:text-text transition-colors cursor-pointer"
+                <button
+                  disabled={statusOf(inc) === 'acknowledged'}
+                  onClick={() => acknowledge(inc.id)}
+                  className="flex-1 flex items-center justify-center gap-1.5 py-1.5 bg-deep hover:bg-white/5 border border-white/10 rounded text-[11px] font-medium text-text-muted hover:text-text transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <CheckCircle className="w-3.5 h-3.5" />
                   Acknowledge
                 </button>
                 <button 
-                  onClick={() => updateStatus(inc.id, 'isolated')}
+                  onClick={() => sendAction({ action: 'incident_isolated', incidentId: inc.id })}
                   className="flex-1 flex items-center justify-center gap-1.5 py-1.5 bg-threat/10 hover:bg-threat/20 border border-threat/30 rounded text-[11px] font-medium text-threat transition-colors cursor-pointer"
                 >
                   <ShieldAlert className="w-3.5 h-3.5" />

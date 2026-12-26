@@ -14,7 +14,7 @@ def test_health_reports_planner_and_source():
 
 
 def test_ingest_classifies_and_streams_to_websocket():
-    S().proactive_triggered = False
+    S().case_status = ""
     S().blocked_ips.clear()
     with TestClient(main.app) as client:
         with client.websocket_connect("/ws/chat") as ws:
@@ -86,7 +86,7 @@ def _scan_batch(src):
 
 def test_live_detection_retargets_workspace_to_real_attacker():
     import ws_handler
-    S().proactive_triggered = False
+    S().case_status = ""
     S().blocked_ips.clear()
     with TestClient(main.app) as client:
         client.post("/ingest", json=_scan_batch("198.51.100.7"))
@@ -101,10 +101,11 @@ def test_live_detection_retargets_workspace_to_real_attacker():
 
 
 def test_containment_rearms_proactive_alerts():
-    S().proactive_triggered = True
-    sim.block_ips(["198.51.100.7"])
-    assert S().proactive_triggered is False
-    sim.unblock_all()
+    from test_audit_regressions import Visitor, cases
+    visitor = Visitor()
+    assert cases(visitor.smb("8.8.4.4"))
+    visitor.act("isolate_ip", ips=["8.8.4.4"], strategy="block")
+    assert cases(visitor.smb("1.1.1.1"))
 
 
 def test_empty_batch_does_not_pause_simulator_and_epoch_ts_is_converted():
@@ -169,7 +170,7 @@ def test_visitors_are_isolated():
             assert any(m["type"] == "workspace_mount" for m in seen_a)
             assert session.SESSIONS[a].is_attack_active
             assert not session.SESSIONS[b].is_attack_active
-            assert not session.SESSIONS[b].proactive_triggered
+            assert not session.SESSIONS[b].case_status
             # B's stream has telemetry only from its own (benign) simulation
             for _ in range(15):
                 m = wb.receive_json()
@@ -187,7 +188,7 @@ def test_visitors_are_isolated():
 
 def test_live_case_id_replaces_template_id_everywhere():
     import ws_handler
-    S().proactive_triggered = False
+    S().case_status = ""
     S().blocked_ips.clear()
     with TestClient(main.app) as client:
         with client.websocket_connect("/ws/chat") as ws:
@@ -217,7 +218,7 @@ def test_topology_uses_only_real_detections():
     assert not [n for n in empty["nodes"] if n["type"] == "attacker"]
     assert "No active threats" in empty["summary"]
 
-    S().proactive_triggered = True  # keep this test from opening a workspace
+    S().case_status = "active"  # keep this test from opening a workspace
     with TestClient(main.app) as client:
         client.post("/ingest", json=_scan_batch("198.51.100.90"))
     topo = sim.build_topology()
@@ -230,7 +231,7 @@ def test_topology_uses_only_real_detections():
     S().blocked_ips.add("198.51.100.90")
     assert not [n for n in sim.build_topology()["nodes"] if n["type"] == "attacker"]
     S().blocked_ips.clear()
-    S().proactive_triggered = False
+    S().case_status = ""
 
 
 def test_llm_proposed_topology_nodes_are_replaced(monkeypatch):
@@ -307,7 +308,7 @@ def test_replayed_normal_traffic_never_opens_a_case():
         for _ in range(600):
             asyncio.run(sim.process_event(Quiet(), sim._generate_baseline_event()))
         flagged = sum(ev["is_threat"] for _, ev in visitor.recent_events)
-        assert not visitor.proactive_triggered, f"case opened from normal traffic ({flagged} flagged)"
+        assert not visitor.case_status, f"case opened from normal traffic ({flagged} flagged)"
 
 
 def test_lone_false_positive_is_not_an_attacker_on_the_map():

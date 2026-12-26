@@ -7,14 +7,13 @@ import { ShieldAlert, AlertTriangle, CheckCircle, Clock } from 'lucide-react'
 
 export default function InvestigationBanner() {
   const activeWorkspace = useWebSocketStore((s) => s.activeWorkspace)
-  const isConnected = useWebSocketStore((s) => s.isConnected)
-  const clearMessages = useWebSocketStore((s) => s.clearMessages)
+  const dismissCase = useWebSocketStore((s) => s.dismissCase)
 
   if (!activeWorkspace) return null
 
-  // Check status (if there is a Neutralized fact in message history, set status to neutralized)
-  const isNeutralized = activeWorkspace.title.toLowerCase().includes('neutral') || 
-    useWebSocketStore.getState().messages.some(m => m.content.includes('neutralized'))
+  const closed = activeWorkspace.status === 'neutralized' || activeWorkspace.status === 'false_positive'
+  const statusLabel = activeWorkspace.status === 'neutralized' ? 'NEUTRALIZED'
+    : activeWorkspace.status === 'false_positive' ? 'FALSE POSITIVE' : 'UNDER INVESTIGATION'
 
   return (
     <div className="bg-gradient-to-br from-threat/15 to-void border border-threat/25 rounded-2xl p-5 shadow-xl relative overflow-hidden shrink-0">
@@ -32,12 +31,12 @@ export default function InvestigationBanner() {
                 Active Case: {activeWorkspace.id}
               </span>
               <span className={`text-[10px] font-bold font-mono px-2 py-0.5 rounded flex items-center gap-1 ${
-                isNeutralized 
+                closed 
                   ? 'bg-green/10 border border-green/30 text-green' 
                   : 'bg-amber/10 border border-amber/30 text-amber'
               }`}>
-                {isNeutralized ? <CheckCircle className="w-3 h-3" /> : <Clock className="w-3 h-3" />}
-                {isNeutralized ? 'NEUTRALIZED' : 'UNDER INVESTIGATION'}
+                {closed ? <CheckCircle className="w-3 h-3" /> : <Clock className="w-3 h-3" />}
+                {statusLabel}
               </span>
             </div>
             <h3 className="text-sm font-bold text-text mt-1">{activeWorkspace.title}</h3>
@@ -54,7 +53,7 @@ export default function InvestigationBanner() {
             </span>
           </div>
           <button
-            onClick={clearMessages}
+            onClick={dismissCase}
             className="px-3 py-1.5 rounded-lg border border-white/10 hover:border-white/20 text-[10px] font-semibold text-text-muted hover:text-text bg-white/5 transition-all cursor-pointer"
           >
             Dismiss Case

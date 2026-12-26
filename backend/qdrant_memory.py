@@ -8,12 +8,19 @@ Uses Gemini's text-embedding-004 API for ultra-fast high-quality vector embeddin
 or falls back to deterministic local hashing vectors.
 """
 
+import asyncio
+import contextvars
 import os
 import hashlib
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
 import numpy as np
 import httpx
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, VectorParams, PointStruct
+
+from settings import settings
 
 # Qdrant Config
 QDRANT_URL = os.getenv("QDRANT_URL", "")
@@ -60,7 +67,8 @@ if qdrant_client is None:
     # QDRANT_PATH=":memory:" keeps everything in RAM (used by the tests).
     local_path = os.getenv("QDRANT_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), ".qdrant"))
     print(f"[QDRANT] Using local Qdrant store at {local_path}")
-    qdrant_client = QdrantClient(":memory:") if local_path == ":memory:" else QdrantClient(path=local_path)
+    qdrant_client = QdrantClient(":memory:") if local_path == ":memory:" else QdrantClient(
+        path=local_path, force_disable_check_same_thread=True)  # used from worker threads, guarded by _LOCK
     STORE = "in-memory" if local_path == ":memory:" else "local-disk"
 
 import atexit
@@ -86,8 +94,45 @@ try:
     for field_name in ("client_id", "category"):
         qdrant_client.create_payload_index(COLLECTION_NAME, field_name=field_name,
                                            field_schema=PayloadSchemaType.KEYWORD)
+    qdrant_client.create_payload_index(COLLECTION_NAME, field_name="timestamp",  # newest case first
+                                       field_schema=PayloadSchemaType.DATETIME)
 except Exception as e:
     print(f"[QDRANT] Warning initializing collection: {e}")
+
+
+# Calls run in worker threads. The local store is not thread-safe, so it needs a lock; the
+# cloud client is plain HTTP, and locking it would make visitors wait for each other.
+_LOCK = nullcontext() if STORE == "qdrant-cloud" else threading.RLock()
+_WORKERS = ThreadPoolExecutor(max_workers=16, thread_name_prefix="qg-memory")
+
+
+def submit(fn, *args, **kwargs) -> Future:
+    """Start a memory call in a worker thread. Embedding and Qdrant calls are blocking HTTP
+    and would freeze telemetry for every visitor on the event loop. The active session is a
+    context variable, so the context is copied into the worker."""
+    context = contextvars.copy_context()
+    return _WORKERS.submit(context.run, lambda: fn(*args, **kwargs))
+
+
+# Chat history and traces have their own small pool and a bounded queue: when the store is
+# slow they are dropped instead of holding up saves and reads for every visitor.
+_LOW_PRIORITY_WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="qg-history")
+_low_priority_slots = threading.BoundedSemaphore(settings.max_queued_history)
+
+
+def submit_low_priority(fn, *args, **kwargs) -> Future | None:
+    """Like submit(), but returns None and does nothing when the queue is full."""
+    if not _low_priority_slots.acquire(blocking=False):
+        print("[QDRANT] History queue is full; dropped a write.")
+        return None
+    context = contextvars.copy_context()
+    future = _LOW_PRIORITY_WORKERS.submit(context.run, lambda: fn(*args, **kwargs))
+    future.add_done_callback(lambda _: _low_priority_slots.release())
+    return future
+
+
+async def run_async(fn, *args, **kwargs):
+    return await asyncio.wrap_future(submit(fn, *args, **kwargs))
 
 
 def _get_hashing_embedding(text: str, dimensions: int = 384) -> list[float]:
@@ -115,14 +160,15 @@ def _get_hashing_embedding(text: str, dimensions: int = 384) -> list[float]:
 
 def get_gemini_embedding(text: str, api_key: str) -> list[float]:
     """Generates embedding using Google Generative Language API (gemini-embedding-2)."""
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent?key={api_key}"
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent"
     payload = {
         "model": "models/gemini-embedding-2",
         "content": {
             "parts": [{"text": text}]
         }
     }
-    resp = httpx.post(url, json=payload, timeout=8)
+    # The key goes in a header: a URL ends up in error messages and logs.
+    resp = httpx.post(url, json=payload, headers={"x-goog-api-key": api_key}, timeout=8)
     resp.raise_for_status()
     # Path: embedding.values
     return resp.json()["embedding"]["values"]
@@ -134,7 +180,7 @@ def get_embedding(text: str) -> list[float]:
         try:
             return get_gemini_embedding(text, GEMINI_API_KEY)
         except Exception as e:
-            print(f"[QDRANT] Gemini embedding failed: {e}. Falling back...")
+            print(f"[QDRANT] Gemini embedding failed: {type(e).__name__}. Falling back...")
             
     if OPENAI_API_KEY:
         try:
@@ -150,7 +196,7 @@ def get_embedding(text: str) -> list[float]:
             if resp.status_code == 200:
                 return resp.json()["data"][0]["embedding"]
         except Exception as e:
-            print(f"[QDRANT] OpenAI embedding failed: {e}. Falling back...")
+            print(f"[QDRANT] OpenAI embedding failed: {type(e).__name__}. Falling back...")
             
     # Hashing fallback. Adjust dimension based on current collection expectation if running locally
     return _get_hashing_embedding(text, dimensions=EMBEDDING_DIM)
@@ -184,16 +230,11 @@ def add_memory(text: str, category: str, metadata: dict = None) -> bool:
         import uuid
         point_id = str(uuid.uuid4())  # random ints collided and silently overwrote memories
         
-        qdrant_client.upsert(
-            collection_name=COLLECTION_NAME,
-            points=[
-                PointStruct(
-                    id=point_id,
-                    vector=vector,
-                    payload=payload
-                )
-            ]
-        )
+        with _LOCK:
+            qdrant_client.upsert(
+                collection_name=COLLECTION_NAME,
+                points=[PointStruct(id=point_id, vector=vector, payload=payload)],
+            )
         return True
     except Exception as e:
         print(f"[QDRANT] Error adding memory: {e}")
@@ -208,12 +249,13 @@ def search_memory(query: str, limit: int = 5, category: str = None) -> list[dict
         from qdrant_client.models import Filter, FieldCondition, MatchValue
         query_filter = _scope(category)
 
-        results = qdrant_client.query_points(
-            collection_name=COLLECTION_NAME,
-            query=vector,
-            limit=limit,
-            query_filter=query_filter
-        )
+        with _LOCK:
+            results = qdrant_client.query_points(
+                collection_name=COLLECTION_NAME,
+                query=vector,
+                limit=limit,
+                query_filter=query_filter,
+            )
         
         return [hit.payload for hit in results.points]
     except Exception as e:
@@ -221,14 +263,17 @@ def search_memory(query: str, limit: int = 5, category: str = None) -> list[dict
         return []
 
 
-def clear_memories():
-    """Deletes the active visitor's memories only."""
+def clear_memories() -> bool:
+    """Deletes the active visitor's memories only. False when the store refused."""
     from qdrant_client.models import FilterSelector
     try:
-        qdrant_client.delete(collection_name=COLLECTION_NAME, points_selector=FilterSelector(filter=_scope()))
+        with _LOCK:
+            qdrant_client.delete(collection_name=COLLECTION_NAME, points_selector=FilterSelector(filter=_scope()))
         print("[QDRANT] Cleared memories for this session.")
+        return True
     except Exception as e:
         print(f"[QDRANT] Error clearing memories: {e}")
+        return False
 
 
 def add_investigation(
@@ -244,6 +289,7 @@ def add_investigation(
     next_suggested_action: str = "",
     resolved: bool = False,
     workspace: dict | None = None,
+    timestamp: str | None = None,
 ) -> bool:
     """Helper to store a structured investigation profile in vector memory.
     `workspace` is a full snapshot so the case can be reopened exactly as it was."""
@@ -267,7 +313,7 @@ def add_investigation(
         "next_suggested_action": next_suggested_action,
         "resolved": resolved,
         "workspace": workspace,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": timestamp or datetime.now(timezone.utc).isoformat(),
     }
     return add_memory(fact_text, category="investigations", metadata=metadata)
 
@@ -277,21 +323,20 @@ def get_active_investigations() -> list[dict]:
     return search_memory("active cases", limit=10, category="investigations")
 
 
-
-
 def get_latest_investigation() -> dict | None:
     """Most recently saved investigation, by timestamp (not by vector similarity)."""
-    from qdrant_client.models import Filter, FieldCondition, MatchValue
+    from qdrant_client.models import Direction, OrderBy
     try:
-        points, _ = qdrant_client.scroll(
-            collection_name=COLLECTION_NAME,
-            scroll_filter=_scope("investigations"),
-            limit=1000,
-            with_payload=True,
-            with_vectors=False,
-        )
+        with _LOCK:
+            newest, _ = qdrant_client.scroll(
+                collection_name=COLLECTION_NAME,
+                scroll_filter=_scope("investigations"),
+                order_by=OrderBy(key="timestamp", direction=Direction.DESC),
+                limit=1,
+                with_payload=True,
+                with_vectors=False,
+            )
     except Exception as e:
-        print(f"[QDRANT] Error listing investigations: {e}")
+        print(f"[QDRANT] Error reading the latest investigation: {e}")
         return None
-    cases = [p.payload for p in points]
-    return max(cases, key=lambda c: c.get("timestamp", "")) if cases else None
+    return newest[0].payload if newest else None
