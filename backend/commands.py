@@ -9,12 +9,14 @@ import re
 import time
 import uuid
 
+from fastapi import WebSocket
+
 import anomaly_simulator
-from connections import agent_message
+from connections import ConnectionManager, agent_message
 from containment import clock
 from models import parse_ips
 from panels import comparison_panel, report_panel, show_panel, source_panel, widget
-from session import S
+from session import current_session
 from verdicts import classify_verdict
 from workspace import finish, has_case, restore_latest_investigation, show_case, start_saving_case
 
@@ -39,8 +41,8 @@ def is_resume_command(text: str) -> bool:
     return bool(_RESUME.match(text))
 
 
-async def close_as_false_positive(manager, websocket, operator_text: str):
-    visitor = S()
+async def close_as_false_positive(manager: ConnectionManager, websocket: WebSocket, operator_text: str) -> None:
+    visitor = current_session()
     if not has_case():
         await manager.send_personal(websocket, agent_message("There is no open case to mark as a false positive."))
         return
@@ -81,9 +83,9 @@ async def close_as_false_positive(manager, websocket, operator_text: str):
     await anomaly_simulator.open_next_pending_case(manager)
 
 
-async def ask_before_closing(manager, websocket, operator_text: str):
+async def ask_before_closing(manager: ConnectionManager, websocket: WebSocket, operator_text: str) -> None:
     """An unclear verdict changes nothing until the operator presses the button."""
-    visitor = S()
+    visitor = current_session()
     await manager.send_personal(websocket, agent_message(
         f"I haven't changed anything yet. Do you want to close **{visitor.case_id}** as a false positive?"))
     await manager.send_personal(websocket, {
@@ -93,9 +95,9 @@ async def ask_before_closing(manager, websocket, operator_text: str):
                   "pauseMinutes": anomaly_simulator.DISMISS_SECONDS // 60}})
 
 
-async def handle_workspace_command(manager, websocket, text: str) -> bool:
+async def handle_workspace_command(manager: ConnectionManager, websocket: WebSocket, text: str) -> bool:
     """Commands answered from session state. Returns False to let the planner answer."""
-    visitor = S()
+    visitor = current_session()
     verdict = classify_verdict(text, visitor.case_id, visitor.attacker_ip)
     if verdict == "ask" and visitor.case_status == "active":
         await ask_before_closing(manager, websocket, text)
@@ -106,7 +108,7 @@ async def handle_workspace_command(manager, websocket, text: str) -> bool:
     elif _COMPARE.search(text):
         await show_panel(manager, websocket, comparison_panel(), "📊 Compared the flagged source with the rest of the recent traffic.")
     elif _HIDE_TOPOLOGY.search(text) and has_case():
-        workspace = S().current_workspace
+        workspace = current_session().current_workspace
         workspace["layout"] = [w for w in workspace.get("layout", []) if w["component"] != "ThreatTopology"]
         await manager.send_personal(websocket, agent_message("👁️ Hid the network topology."))
         await show_case(manager, websocket)

@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import anomaly_simulator as sim
+import planner_tools
 import llm_orchestrator as llm
 import main
 import qdrant_memory
@@ -322,8 +323,8 @@ def test_operator_named_address_is_the_containment_target():
     v = Visitor()
     v.smb("8.8.4.4")
     with session.use_session(v.session):
-        assert llm._live_threat_ips("block 10.0.0.5") == ["10.0.0.5"]
-        assert llm._live_threat_ips("block it") == ["8.8.4.4"]
+        assert planner_tools.live_threat_ips("block 10.0.0.5") == ["10.0.0.5"]
+        assert planner_tools.live_threat_ips("block it") == ["8.8.4.4"]
 
 
 # ── Reload, dismissal, responsiveness ────────────────────────────

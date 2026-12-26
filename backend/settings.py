@@ -12,6 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 ENV_NAMES = {
     "llm_max_output_tokens": "LLM_MAX_OUTPUT_TOKENS",
     "llm_timeout_seconds": "LLM_TIMEOUT_SECONDS",
+    "min_tokens_for_call": "MIN_TOKENS_FOR_CALL",
+    "global_llm_calls_per_minute": "GLOBAL_LLM_CALLS_PER_MINUTE",
     "langfuse_public_key": "LANGFUSE_PUBLIC_KEY",
     "langfuse_secret_key": "LANGFUSE_SECRET_KEY",
     "langfuse_host": "LANGFUSE_HOST",
@@ -36,22 +38,32 @@ class Settings(BaseModel):
     pending_case_seconds: int = Field(default=600, ge=0)  # a queued attacker older than this opens no case
     max_pending_cases: int = Field(default=20, ge=0)
     topology_window_seconds: int = Field(default=600, ge=1)
+    ssh_brute_attempts: int = Field(default=10, ge=2)  # connections from one source to one host
+    ssh_brute_window_seconds: float = Field(default=60, gt=0)
+    ingest_takeover_seconds: float = Field(default=3, gt=0)  # the simulator pauses this long after an ingest batch
 
     # Containment
     rate_limit_pass: float = Field(default=0.10, ge=0, le=1)  # share of traffic a rate-limited source keeps
     max_ips_per_action: int = Field(default=50, ge=1)
 
     # Memory
+    qdrant_timeout_seconds: int = Field(default=5, ge=1)
+    embedding_timeout_seconds: float = Field(default=8, gt=0)
+    memory_workers: int = Field(default=16, ge=1)
+    history_workers: int = Field(default=4, ge=1)
     max_queued_history: int = Field(default=200, ge=1)  # chat history writes beyond this are dropped
 
     # Planner calls. Reasoning models spend part of the output cap on reasoning.
     llm_max_output_tokens: int = Field(default=2048, ge=64)
     llm_timeout_seconds: float = Field(default=30, gt=0)
+    min_tokens_for_call: int | None = Field(default=None, ge=0)  # None: see llm_budget.py
+    global_llm_calls_per_minute: int = Field(default=30, ge=0)
 
     # Optional tracing (see llm_trace.py)
     langfuse_public_key: str = ""
     langfuse_secret_key: SecretStr = SecretStr("")
     langfuse_host: str = "https://cloud.langfuse.com"
+    langfuse_timeout_seconds: float = Field(default=5, gt=0)
 
     @classmethod
     def from_env(cls) -> "Settings":

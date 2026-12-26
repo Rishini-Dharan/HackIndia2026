@@ -3,11 +3,13 @@ import json
 
 import pytest
 
+import planner_tools
+import llm_budget
 import llm_orchestrator as llm
 
 
 def test_valid_widget_call_parses():
-    call = llm.parse_widget_call(json.dumps({"component": "ThreatTopology", "title": "Blast radius"}))
+    call = planner_tools.parse_widget_call(json.dumps({"component": "ThreatTopology", "title": "Blast radius"}))
     assert call.component == "ThreatTopology"
     assert call.props == {}
 
@@ -20,7 +22,7 @@ def test_valid_widget_call_parses():
 ])
 def test_invalid_widget_calls_are_rejected(raw):
     with pytest.raises(ValueError):
-        llm.parse_widget_call(raw)
+        planner_tools.parse_widget_call(raw)
 
 
 def test_without_keys_planner_reports_scripted_mode():
@@ -61,7 +63,7 @@ def test_fallback_reason_names_status_and_error_code(monkeypatch):
 
 
 def test_batch_call_mounts_every_widget_in_order():
-    calls = llm.parse_widget_batch(json.dumps({"widgets": [
+    calls = planner_tools.parse_widget_batch(json.dumps({"widgets": [
         {"component": "LiveTrafficChart", "title": "Traffic"},
         {"component": "ThreatTopology", "title": "Topology"},
     ]}))
@@ -69,7 +71,7 @@ def test_batch_call_mounts_every_widget_in_order():
 
 
 def test_legacy_single_widget_call_still_accepted():
-    calls = llm.parse_widget_batch(json.dumps({"component": "MitigationAction", "title": "Contain"}))
+    calls = planner_tools.parse_widget_batch(json.dumps({"component": "MitigationAction", "title": "Contain"}))
     assert [c.component for c in calls] == ["MitigationAction"]
 
 
@@ -80,7 +82,7 @@ def test_legacy_single_widget_call_still_accepted():
 ])
 def test_invalid_batches_are_rejected_whole(payload):
     with pytest.raises(ValueError):
-        llm.parse_widget_batch(json.dumps(payload))
+        planner_tools.parse_widget_batch(json.dumps(payload))
 
 
 def test_tool_schema_is_a_widget_list():
@@ -100,8 +102,8 @@ def test_global_llm_budget_falls_back_visibly(monkeypatch):
     monkeypatch.setattr(llm, "LLM_PROVIDER", "groq")
     monkeypatch.setattr(llm, "GROQ_API_KEY", "test-key")
     monkeypatch.setattr(llm, "_groq_route", fake_groq)
-    monkeypatch.setattr(llm, "GLOBAL_LLM_CALLS_PER_MINUTE", 3)
-    llm._llm_call_times.clear()
+    monkeypatch.setattr(llm_budget, "GLOBAL_LLM_CALLS_PER_MINUTE", 3)
+    llm_budget._llm_call_times.clear()
     for _ in range(3):
         asyncio.run(llm.plan_investigation("hello"))
         assert llm.LAST_MODE["mode"] == "llm"
@@ -109,43 +111,43 @@ def test_global_llm_budget_falls_back_visibly(monkeypatch):
     assert len(calls) == 3
     assert llm.LAST_MODE["mode"] == "scripted"
     assert "budget" in llm.LAST_MODE["reason"]
-    llm._llm_call_times.clear()
+    llm_budget._llm_call_times.clear()
 
 
 def test_budget_window_slides():
-    llm._llm_call_times.clear()
-    for i in range(llm.GLOBAL_LLM_CALLS_PER_MINUTE):
-        assert llm._llm_budget_available(now=1000.0 + i * 0.01)
-    assert not llm._llm_budget_available(now=1001.0)
-    assert llm._llm_budget_available(now=1061.0)  # oldest calls aged out
-    llm._llm_call_times.clear()
+    llm_budget._llm_call_times.clear()
+    for i in range(llm_budget.GLOBAL_LLM_CALLS_PER_MINUTE):
+        assert llm_budget.llm_calls_available(now=1000.0 + i * 0.01)
+    assert not llm_budget.llm_calls_available(now=1001.0)
+    assert llm_budget.llm_calls_available(now=1061.0)  # oldest calls aged out
+    llm_budget._llm_call_times.clear()
 
 
 @pytest.mark.parametrize("text,seconds", [
     ("7.66s", 7.66), ("2m59.56s", 179.56), ("1h2m3s", 3723.0), ("850ms", 0.85), ("12", 12.0), ("", None),
 ])
 def test_parse_groq_durations(text, seconds):
-    got = llm._parse_duration(text)
+    got = llm_budget._parse_duration(text)
     assert got == pytest.approx(seconds) if seconds is not None else got is None
 
 
 def test_token_budget_gates_calls_until_reset():
-    llm._token_budget.update(remaining=None, reset_at=0.0)
-    assert llm._tokens_available(now=100.0)  # unknown budget: allowed
-    llm.record_rate_limit_headers({"x-ratelimit-remaining-tokens": "900", "x-ratelimit-reset-tokens": "7.5s"}, now=100.0)
-    assert not llm._tokens_available(now=101.0)  # too few tokens left
-    assert llm._tokens_available(now=108.0)  # window reset
-    llm.record_rate_limit_headers({"x-ratelimit-remaining-tokens": "6000", "x-ratelimit-reset-tokens": "5s"}, now=200.0)
-    assert llm._tokens_available(now=201.0)
-    llm._token_budget.update(remaining=None, reset_at=0.0)
+    llm_budget.budget_for(llm.GROQ_MODEL).update(remaining=None, reset_at=0.0)
+    assert llm_budget.tokens_available(llm.GROQ_MODEL, now=100.0)  # unknown budget: allowed
+    llm_budget.record_rate_limit_headers({"x-ratelimit-remaining-tokens": "900", "x-ratelimit-reset-tokens": "7.5s"}, llm.GROQ_MODEL, now=100.0)
+    assert not llm_budget.tokens_available(llm.GROQ_MODEL, now=101.0)  # too few tokens left
+    assert llm_budget.tokens_available(llm.GROQ_MODEL, now=108.0)  # window reset
+    llm_budget.record_rate_limit_headers({"x-ratelimit-remaining-tokens": "6000", "x-ratelimit-reset-tokens": "5s"}, llm.GROQ_MODEL, now=200.0)
+    assert llm_budget.tokens_available(llm.GROQ_MODEL, now=201.0)
+    llm_budget.budget_for(llm.GROQ_MODEL).update(remaining=None, reset_at=0.0)
 
 
 def test_429_blocks_until_retry_after():
-    llm._token_budget.update(remaining=None, reset_at=0.0)
-    llm.record_rate_limit_headers({"retry-after": "4"}, now=50.0)
-    assert not llm._tokens_available(now=52.0)
-    assert llm._tokens_available(now=54.5)
-    llm._token_budget.update(remaining=None, reset_at=0.0)
+    llm_budget.budget_for(llm.GROQ_MODEL).update(remaining=None, reset_at=0.0)
+    llm_budget.record_rate_limit_headers({"retry-after": "4"}, llm.GROQ_MODEL, now=50.0)
+    assert not llm_budget.tokens_available(llm.GROQ_MODEL, now=52.0)
+    assert llm_budget.tokens_available(llm.GROQ_MODEL, now=54.5)
+    llm_budget.budget_for(llm.GROQ_MODEL).update(remaining=None, reset_at=0.0)
 
 
 def test_low_token_budget_falls_back_without_calling_provider(monkeypatch):
@@ -160,11 +162,11 @@ def test_low_token_budget_falls_back_without_calling_provider(monkeypatch):
     monkeypatch.setattr(llm, "_groq_route", fake_groq)
     import time as _time
     monkeypatch.setattr(llm, "GROQ_FALLBACK_MODEL", "")
-    llm._token_budget.update(remaining=500, reset_at=_time.time() + 30)
+    llm_budget.budget_for(llm.GROQ_MODEL).update(remaining=500, reset_at=_time.time() + 30)
     asyncio.run(llm.plan_investigation("hello"))
     assert calls == []
     assert "budget" in llm.LAST_MODE["reason"]
-    llm._token_budget.update(remaining=None, reset_at=0.0)
+    llm_budget.budget_for(llm.GROQ_MODEL).update(remaining=None, reset_at=0.0)
 
 
 def test_spent_primary_model_falls_back_to_second_model(monkeypatch):
@@ -179,11 +181,44 @@ def test_spent_primary_model_falls_back_to_second_model(monkeypatch):
     monkeypatch.setattr(llm, "GROQ_API_KEY", "test-key")
     monkeypatch.setattr(llm, "_groq_route", fake_groq)
     monkeypatch.setattr(llm, "GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b")
-    llm._llm_call_times.clear()
-    llm._budget_for(llm.GROQ_MODEL).update(remaining=100, reset_at=_time.time() + 30)
-    llm._budget_for("openai/gpt-oss-20b").update(remaining=None, reset_at=0.0)
+    llm_budget._llm_call_times.clear()
+    llm_budget.budget_for(llm.GROQ_MODEL).update(remaining=100, reset_at=_time.time() + 30)
+    llm_budget.budget_for("openai/gpt-oss-20b").update(remaining=None, reset_at=0.0)
     asyncio.run(llm.plan_investigation("hello"))
     assert used == ["openai/gpt-oss-20b"]
     assert llm.LAST_MODE["mode"] == "llm" and llm.LAST_MODE["model"] == "openai/gpt-oss-20b"
-    llm._token_budgets.clear()
-    llm._token_budget = llm._budget_for(llm.GROQ_MODEL)
+    llm_budget._token_budgets.clear()
+
+
+def test_empty_ollama_answer_falls_back_to_the_scripted_planner(monkeypatch):
+    import httpx
+
+    class EmptyOllama:
+        def __init__(self, **_): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def post(self, url, **_):
+            return httpx.Response(200, json={"message": {"content": ""}}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(llm, "LLM_PROVIDER", "ollama")
+    monkeypatch.setattr(llm.httpx, "AsyncClient", EmptyOllama)
+    llm_budget._llm_call_times.clear()
+    assert asyncio.run(llm.plan_investigation("show live traffic"))[1]["component"] == "LiveTrafficChart"
+    assert llm.LAST_MODE["mode"] == "scripted"
+
+
+def test_error_names_the_model_that_failed(monkeypatch):
+    import httpx
+
+    async def refused(text, model=None):
+        request = httpx.Request("POST", "https://llm.test")
+        raise httpx.HTTPStatusError("400", request=request, response=httpx.Response(400, json={}, request=request))
+
+    monkeypatch.setattr(llm, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(llm, "GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(llm, "GROQ_FALLBACK_MODEL", "fallback-model")
+    monkeypatch.setattr(llm, "_groq_route", refused)
+    llm_budget._llm_call_times.clear()
+    llm_budget._token_budgets.clear()
+    asyncio.run(llm.plan_investigation("hello"))
+    assert "(model fallback-model)" in llm.LAST_MODE["reason"]

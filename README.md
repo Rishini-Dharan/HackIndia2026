@@ -88,7 +88,7 @@ graph LR
 - `telemetry-ingestion/`: Java 17 ingester with stdin, `--simulate`, `--bench` and `--emit URL [--attack]` modes.
 - `backend/main.py`: WebSocket `/ws/chat`, `POST /ingest`, `/health` (reports planner mode and telemetry source).
 - `backend/ml_detector.py`, `backend/ml/train.py`: detector and training script.
-- `backend/llm_orchestrator.py`: planner, tool schema, `WidgetCall` validation, visible fallback.
+- `backend/llm_orchestrator.py`: calls the model and falls back visibly. `planner_tools.py` has the prompt, tool schema and `WidgetCall` validation, `scripted_planner.py` the keyword planner, and `llm_budget.py` the shared rate limits.
 - `backend/ws_handler.py`: routes messages to chat commands (`commands.py`), containment (`containment.py`) or the planner.
 - `backend/workspace.py`: the open case, and saving it to and restoring it from Qdrant.
 - `backend/settings.py`: every limit and timing, with its default.

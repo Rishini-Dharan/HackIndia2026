@@ -6,6 +6,7 @@ Entry point: WebSocket chat, /ingest for the Java ingester, and /health.
 import asyncio
 import json
 import os
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -62,7 +63,7 @@ def _token_ok(expected: str, given: str | None) -> bool:
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Startup / shutdown lifecycle."""
     print("[Q-Guardian OS] Backend starting...")
     print(f"[Q-Guardian OS] Planner: {llm_orchestrator.LAST_MODE}")
@@ -96,7 +97,7 @@ app.add_middleware(
 
 
 @app.get("/health")
-async def health():
+async def health() -> dict[str, Any]:
     return {
         "status": "healthy",
         "service": "Q-Guardian OS",
@@ -160,7 +161,7 @@ def _validate_events(raw_events: list) -> tuple[list[dict], list[dict]]:
 
 
 @app.post("/ingest")
-async def ingest(batch: IngestBatch, x_ingest_token: str | None = Header(default=None)):
+async def ingest(batch: IngestBatch, x_ingest_token: str | None = Header(default=None)) -> dict[str, Any]:
     """Receives parsed telemetry batches from the Java ingestion service.
     While batches keep arriving, the built-in simulator stays paused. One bad event
     doesn't cost the rest of its batch: it is counted in `rejected`."""
@@ -185,14 +186,14 @@ async def ingest(batch: IngestBatch, x_ingest_token: str | None = Header(default
                 found += bool(result.get("is_threat"))
         if client_id == session.DEFAULT_CLIENT_ID:
             threats = found
-    summary = {"accepted": len(events), "threats": threats}
+    summary: dict[str, Any] = {"accepted": len(events), "threats": threats}
     if rejected:
         summary |= {"rejected": len(rejected), "errors": rejected[:MAX_REPORTED_ERRORS]}
     return summary
 
 
 @app.websocket("/ws/chat")
-async def ws_chat(websocket: WebSocket):
+async def ws_chat(websocket: WebSocket) -> None:
     if not _token_ok(WS_TOKEN, websocket.query_params.get("token")):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return

@@ -9,11 +9,12 @@ FastAPI backend (`backend/`), React and Zustand frontend (`frontend/`), Java tel
 
 ## Use these instead of writing your own
 - Limits and timings: `backend/settings.py`. Don't put new constants in modules.
-- Visitor state: `session.S()`. Never keep per-visitor state in module globals.
+- Visitor state: `session.current_session()`. Never keep per-visitor state in module globals.
 - Rate limits: `session.allow_chat`, `session.allow_action`.
 - Memory: `workspace.remember` for writes that matter, `workspace.remember_history` for chat history (dropped under load), `qdrant_memory.run_async` to read. All stay off the event loop.
 - Sending: `ConnectionManager`. Use `send_error` for a request that did nothing, and pass its `requestId`.
 - Typed shapes and IP parsing: `backend/models.py`.
+- Planner: `llm_orchestrator.py` (providers), `planner_tools.py` (prompt, tool schema, live data), `scripted_planner.py` (keyword answers), `llm_budget.py` (rate limits).
 - Planner calls: record them with `llm_trace.record_call`, without visitor text.
 
 ## Rules

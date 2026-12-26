@@ -3,9 +3,9 @@ Per-visitor state for the public demo.
 
 Each browser gets a client id (kept in localStorage) and its own Session: its own
 workspace, simulated attack, blocklist, detector window and saved cases. Code
-reads the active session through S(), which is set per WebSocket message, per
+reads the active session through current_session(), which is set per WebSocket message, per
 simulator tick and per ingest batch via the `use_session` context manager.
-Outside any context S() returns a default session (used by tests, the CLI eval,
+Outside any context current_session() returns a default session (used by tests, the CLI eval,
 and ingest batches when nobody is connected).
 """
 
@@ -13,6 +13,7 @@ import re
 import time
 import uuid
 from collections import deque
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -79,31 +80,31 @@ def normalize_client_id(raw: str | None) -> str:
 
 
 def get_or_create(client_id: str) -> Session:
-    sess = SESSIONS.get(client_id)
-    if sess is None:
+    session = SESSIONS.get(client_id)
+    if session is None:
         _enforce_session_cap()
-        sess = SESSIONS[client_id] = Session(client_id=client_id)
-        with use_session(sess):
+        session = SESSIONS[client_id] = Session(client_id=client_id)
+        with use_session(session):
             import workspace
             workspace.reset_current_workspace()
-    sess.last_seen = time.time()
-    return sess
+    session.last_seen = time.time()
+    return session
 
 
-def S() -> Session:
+def current_session() -> Session:
     """The active session, or the default one outside any session context."""
     return _current.get() or get_or_create(DEFAULT_CLIENT_ID)
 
 
 def current_client_id() -> str:
-    return S().client_id
+    return current_session().client_id
 
 
 @contextmanager
-def use_session(sess: Session):
-    token = _current.set(sess)
+def use_session(session: Session) -> Iterator[Session]:
+    token = _current.set(session)
     try:
-        yield sess
+        yield session
     finally:
         _current.reset(token)
 
@@ -123,32 +124,32 @@ def _has_room(times: deque, limit: int, now: float) -> bool:
     return len(times) < limit
 
 
-def allow_chat(sess: "Session", now: float | None = None) -> bool:
+def allow_chat(session: "Session", now: float | None = None) -> bool:
     """Limit chat messages per visitor and, when the address is known, per address."""
     now = time.time() if now is None else now
-    if not _has_room(sess.chat_times, CHATS_PER_MINUTE, now):
+    if not _has_room(session.chat_times, CHATS_PER_MINUTE, now):
         return False
-    if sess.client_ip:
+    if session.client_ip:
         if len(_ip_chat_times) > 5000:
             for ip in [ip for ip, t in _ip_chat_times.items() if not t or now - t[-1] > 60]:
                 del _ip_chat_times[ip]
-        by_ip = _ip_chat_times.setdefault(sess.client_ip, deque())
+        by_ip = _ip_chat_times.setdefault(session.client_ip, deque())
         if not _has_room(by_ip, CHATS_PER_MINUTE_PER_IP, now):
             return False
         by_ip.append(now)
-    sess.chat_times.append(now)
+    session.chat_times.append(now)
     return True
 
 
-def allow_action(sess: "Session", now: float | None = None) -> bool:
+def allow_action(session: "Session", now: float | None = None) -> bool:
     now = time.time() if now is None else now
-    if not _has_room(sess.action_times, ACTIONS_PER_MINUTE, now):
+    if not _has_room(session.action_times, ACTIONS_PER_MINUTE, now):
         return False
-    sess.action_times.append(now)
+    session.action_times.append(now)
     return True
 
 
-def _enforce_session_cap():
+def _enforce_session_cap() -> None:
     """Drop the longest-idle disconnected sessions once MAX_SESSIONS is reached."""
     if len(SESSIONS) < MAX_SESSIONS:
         return
@@ -158,7 +159,7 @@ def _enforce_session_cap():
         del SESSIONS[s.client_id]
 
 
-def evict_idle(connected_client_ids: set[str]):
+def evict_idle(connected_client_ids: set[str]) -> None:
     """Drop sessions nobody has used for an hour (saved cases stay in Qdrant)."""
     cutoff = time.time() - IDLE_SESSION_TTL_SECONDS
     for cid in [c for c, s in SESSIONS.items()

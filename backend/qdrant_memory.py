@@ -15,12 +15,15 @@ import hashlib
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import nullcontext
+from typing import Callable, TypeVar
 import numpy as np
 import httpx
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, VectorParams, PointStruct
+from qdrant_client.models import Distance, FieldCondition, Filter, MatchValue, PointStruct, VectorParams
 
 from settings import settings
+
+T = TypeVar("T")
 
 # Qdrant Config
 QDRANT_URL = os.getenv("QDRANT_URL", "")
@@ -53,7 +56,7 @@ STORE = "in-memory"  # reported by /health: qdrant-cloud, local-disk or in-memor
 if QDRANT_URL and QDRANT_API_KEY:
     try:
         print(f"[QDRANT] Attempting connection to remote instance: {QDRANT_URL}")
-        client_candidate = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY, timeout=5)
+        client_candidate = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY, timeout=settings.qdrant_timeout_seconds)
         # Ping the collections to test connection
         client_candidate.get_collections()
         qdrant_client = client_candidate
@@ -103,10 +106,10 @@ except Exception as e:
 # Calls run in worker threads. The local store is not thread-safe, so it needs a lock; the
 # cloud client is plain HTTP, and locking it would make visitors wait for each other.
 _LOCK = nullcontext() if STORE == "qdrant-cloud" else threading.RLock()
-_WORKERS = ThreadPoolExecutor(max_workers=16, thread_name_prefix="qg-memory")
+_WORKERS = ThreadPoolExecutor(max_workers=settings.memory_workers, thread_name_prefix="qg-memory")
 
 
-def submit(fn, *args, **kwargs) -> Future:
+def submit(fn: Callable[..., T], *args, **kwargs) -> Future[T]:
     """Start a memory call in a worker thread. Embedding and Qdrant calls are blocking HTTP
     and would freeze telemetry for every visitor on the event loop. The active session is a
     context variable, so the context is copied into the worker."""
@@ -116,11 +119,11 @@ def submit(fn, *args, **kwargs) -> Future:
 
 # Chat history and traces have their own small pool and a bounded queue: when the store is
 # slow they are dropped instead of holding up saves and reads for every visitor.
-_LOW_PRIORITY_WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="qg-history")
+_LOW_PRIORITY_WORKERS = ThreadPoolExecutor(max_workers=settings.history_workers, thread_name_prefix="qg-history")
 _low_priority_slots = threading.BoundedSemaphore(settings.max_queued_history)
 
 
-def submit_low_priority(fn, *args, **kwargs) -> Future | None:
+def submit_low_priority(fn: Callable[..., T], *args, **kwargs) -> Future[T] | None:
     """Like submit(), but returns None and does nothing when the queue is full."""
     if not _low_priority_slots.acquire(blocking=False):
         print("[QDRANT] History queue is full; dropped a write.")
@@ -131,7 +134,7 @@ def submit_low_priority(fn, *args, **kwargs) -> Future | None:
     return future
 
 
-async def run_async(fn, *args, **kwargs):
+async def run_async(fn: Callable[..., T], *args, **kwargs) -> T:
     return await asyncio.wrap_future(submit(fn, *args, **kwargs))
 
 
@@ -168,7 +171,7 @@ def get_gemini_embedding(text: str, api_key: str) -> list[float]:
         }
     }
     # The key goes in a header: a URL ends up in error messages and logs.
-    resp = httpx.post(url, json=payload, headers={"x-goog-api-key": api_key}, timeout=8)
+    resp = httpx.post(url, json=payload, headers={"x-goog-api-key": api_key}, timeout=settings.embedding_timeout_seconds)
     resp.raise_for_status()
     # Path: embedding.values
     return resp.json()["embedding"]["values"]
@@ -192,7 +195,8 @@ def get_embedding(text: str) -> list[float]:
                 "input": text,
                 "model": "text-embedding-3-small"
             }
-            resp = httpx.post("https://api.openai.com/v1/embeddings", headers=headers, json=payload, timeout=8)
+            resp = httpx.post("https://api.openai.com/v1/embeddings", headers=headers, json=payload,
+                              timeout=settings.embedding_timeout_seconds)
             if resp.status_code == 200:
                 return resp.json()["data"][0]["embedding"]
         except Exception as e:
@@ -208,15 +212,14 @@ def _client_id() -> str:
     return current_client_id()
 
 
-def _scope(category: str | None = None):
-    from qdrant_client.models import Filter, FieldCondition, MatchValue
+def _scope(category: str | None = None) -> Filter:
     must = [FieldCondition(key="client_id", match=MatchValue(value=_client_id()))]
     if category:
         must.append(FieldCondition(key="category", match=MatchValue(value=category)))
     return Filter(must=must)
 
 
-def add_memory(text: str, category: str, metadata: dict = None) -> bool:
+def add_memory(text: str, category: str, metadata: dict | None = None) -> bool:
     """Adds a new event or operator action to vector memory."""
     try:
         vector = get_embedding(text)
@@ -241,12 +244,11 @@ def add_memory(text: str, category: str, metadata: dict = None) -> bool:
         return False
 
 
-def search_memory(query: str, limit: int = 5, category: str = None) -> list[dict]:
+def search_memory(query: str, limit: int = 5, category: str | None = None) -> list[dict]:
     """Searches vector database for relevant state facts/events."""
     try:
         vector = get_embedding(query)
         
-        from qdrant_client.models import Filter, FieldCondition, MatchValue
         query_filter = _scope(category)
 
         with _LOCK:
@@ -283,8 +285,8 @@ def add_investigation(
     hypothesis: str,
     strategy: str,
     notes: str,
-    widgets_open: list[str] = None,
-    actions_taken: list[str] = None,
+    widgets_open: list[str] | None = None,
+    actions_taken: list[str] | None = None,
     threat_confidence: float = 98.0,
     next_suggested_action: str = "",
     resolved: bool = False,

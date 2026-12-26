@@ -21,8 +21,11 @@ from collections import defaultdict, deque
 from datetime import datetime, timezone
 from ipaddress import ip_address
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+
+from settings import settings
 
 MODEL_PATH = Path(__file__).resolve().parent / "ml" / "model.json"
 UNSW_MODEL_PATH = Path(__file__).resolve().parent / "ml" / "unsw_gbm.json"
@@ -59,15 +62,15 @@ SMB_BULK_BYTES = 20_000          # rule: SMB transfer larger than this from an e
 RULE_SCORE = 0.97                # confidence assigned to signature hits (critical severity)
 # Rule: this many SSH connections from one source to one host inside the window. NSL-KDD
 # barely covers password guessing, so the model alone never flags it.
-SSH_BRUTE_ATTEMPTS = 10
-SSH_BRUTE_WINDOW_SECONDS = 60.0
+SSH_BRUTE_ATTEMPTS = settings.ssh_brute_attempts
+SSH_BRUTE_WINDOW_SECONDS = settings.ssh_brute_window_seconds
 MAX_TRACKED_SSH_PAIRS = 5000
 
 
 class GBMModel:
     """Gradient-boosted trees exported by ml/train_unsw_live.py, evaluated with NumPy."""
 
-    def __init__(self, spec: dict):
+    def __init__(self, spec: dict) -> None:
         self.classes = spec["classes"]
         self.baseline = np.array(spec["baseline"], dtype=float)
         self.trees = spec["trees"]
@@ -89,7 +92,7 @@ class GBMModel:
 _UNSW = None
 
 
-def unsw_models():
+def unsw_models() -> dict[str, Any] | None:
     """Loaded once per process and shared by every visitor's detector."""
     global _UNSW
     if _UNSW is None and UNSW_MODEL_PATH.exists():
@@ -136,7 +139,7 @@ def _is_external(ip: str) -> bool:
 
 
 class MLAnomalyDetector:
-    def __init__(self, window_size: int = 300, time_window_seconds: float = 2.0, model_path: Path = MODEL_PATH):
+    def __init__(self, window_size: int = 300, time_window_seconds: float = 2.0, model_path: Path = MODEL_PATH) -> None:
         self.window_size = window_size
         self.time_window_seconds = time_window_seconds
         self.events_window: deque = deque()
@@ -152,7 +155,7 @@ class MLAnomalyDetector:
         self.intercept = np.array(model["intercept"])
 
     # ── window bookkeeping ──────────────────────────────────────
-    def _evict(self, now: float):
+    def _evict(self, now: float) -> None:
         while self.events_window and (
             len(self.events_window) > self.window_size
             or now - self.events_window[0][0] > self.time_window_seconds
@@ -163,7 +166,7 @@ class MLAnomalyDetector:
             if not q:
                 del self.by_src[src]
 
-    def _update(self, src: str, port: int, now: float):
+    def _update(self, src: str, port: int, now: float) -> None:
         self.events_window.append((now, src, port))
         self.by_src[src].append(port)
         self._evict(now)

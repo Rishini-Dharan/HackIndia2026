@@ -11,13 +11,17 @@ import copy
 import re
 from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, TypeVar
 
+from fastapi import WebSocket
 from pydantic import ValidationError
 
 import qdrant_memory
-from connections import agent_message
+from connections import ConnectionManager, agent_message
 from models import SavedCase
-from session import S
+from session import current_session
+
+T = TypeVar("T")
 
 TEMPLATE_EVIDENCE = ["No live detection yet: workspace opened from the demo template."]
 
@@ -41,10 +45,10 @@ _TEMPLATE_VALUES = re.compile(
     r"(?<![\w.])(?:" + "|".join(map(re.escape, (TEMPLATE_ATTACKER, TEMPLATE_VICTIM, TEMPLATE_CASE_ID))) + r")(?!\w|\.\d)")
 
 
-def retarget(obj):
+def retarget(obj: Any) -> Any:
     """Fill the demo template with the live attacker, victim and case id. Only for
     template content: real data may legitimately contain the same addresses."""
-    live = {TEMPLATE_ATTACKER: S().attacker_ip, TEMPLATE_VICTIM: S().victim_ip, TEMPLATE_CASE_ID: S().case_id}
+    live = {TEMPLATE_ATTACKER: current_session().attacker_ip, TEMPLATE_VICTIM: current_session().victim_ip, TEMPLATE_CASE_ID: current_session().case_id}
     if isinstance(obj, str):
         return _TEMPLATE_VALUES.sub(lambda m: live[m.group(0)], obj)
     if isinstance(obj, list):
@@ -56,7 +60,7 @@ def retarget(obj):
 
 def has_case() -> bool:
     """Whether a real case (not the demo template) is on screen."""
-    return bool(S().case_status)
+    return bool(current_session().case_status)
 
 
 def _evidence_from(event: dict) -> list[str]:
@@ -68,32 +72,33 @@ def _evidence_from(event: dict) -> list[str]:
     ]
 
 
-def reset_current_workspace(event: dict | None = None):
+def reset_current_workspace(event: dict | None = None) -> None:
     """Build the investigation workspace. With a detection event, the evidence,
     confidence, hypothesis and node addresses come from that event instead of the template."""
+    visitor = current_session()
     _build_template_workspace()
     if not event:
-        S().attacker_ip, S().victim_ip, S().case_id = TEMPLATE_ATTACKER, TEMPLATE_VICTIM, TEMPLATE_CASE_ID
-        S().last_evidence = list(TEMPLATE_EVIDENCE)
-        S().case_status = ""
+        visitor.attacker_ip, visitor.victim_ip, visitor.case_id = TEMPLATE_ATTACKER, TEMPLATE_VICTIM, TEMPLATE_CASE_ID
+        visitor.last_evidence = list(TEMPLATE_EVIDENCE)
+        visitor.case_status = ""
         return
-    S().attacker_ip, S().victim_ip = event["src_ip"], event["dst_ip"]
+    visitor.attacker_ip, visitor.victim_ip = event["src_ip"], event["dst_ip"]
     # Two cases can open within one second, so repeat ids get a suffix.
-    base, previous = f"INV-{datetime.now(timezone.utc):%m%d-%H%M%S}", S().last_case_id
+    base, previous = f"INV-{datetime.now(timezone.utc):%m%d-%H%M%S}", visitor.last_case_id
     if previous == base or previous.startswith(base + "-"):
         base = f"{base}-{int(previous[len(base) + 1:] or 1) + 1}"
-    S().case_id = S().last_case_id = base
-    S().case_status = "active"
-    S().actions_taken = []
-    S().current_workspace = retarget(S().current_workspace)
-    S().last_evidence = _evidence_from(event)
-    S().current_workspace["evidence"] = S().last_evidence
-    S().current_workspace["status"] = "active"
-    S().current_workspace["confidence"] = round(event["score"] * 100, 1)
-    S().current_workspace["threatType"] = event["attack_type"]
+    visitor.case_id = visitor.last_case_id = base
+    visitor.case_status = "active"
+    visitor.actions_taken = []
+    workspace = visitor.current_workspace = retarget(visitor.current_workspace)
+    visitor.last_evidence = _evidence_from(event)
+    workspace["evidence"] = visitor.last_evidence
+    workspace["status"] = "active"
+    workspace["confidence"] = round(event["score"] * 100, 1)
+    workspace["threatType"] = event["attack_type"]
     # The template is ransomware-themed; every attack-type label in its widgets
     # must name the detected attack instead.
-    for widget in S().current_workspace.get("layout", []):
+    for widget in workspace.get("layout", []):
         props = widget.get("props", {})
         if "attackType" in props:
             props["attackType"] = event["attack_type"]
@@ -105,14 +110,14 @@ def reset_current_workspace(event: dict | None = None):
             props["description"] = f"{event['protocol']} traffic from the flagged source"
         elif widget["component"] == "ThreatTopology":
             props["title"] = f"{event['attack_type']} blast radius"
-    S().current_workspace["title"] = f"{event['attack_type']} investigation"
+    workspace["title"] = f"{event['attack_type']} investigation"
     template = HYPOTHESES.get(event["attack_type"], "{src} triggered a {kind} detection against {dst}.")
-    S().current_workspace["hypothesis"] = template.format(src=S().attacker_ip, dst=S().victim_ip, kind=event["attack_type"])
-    S().hypothesis = S().current_workspace["hypothesis"]
+    workspace["hypothesis"] = template.format(src=visitor.attacker_ip, dst=visitor.victim_ip, kind=event["attack_type"])
+    visitor.hypothesis = workspace["hypothesis"]
 
 
-def _build_template_workspace():
-    S().current_workspace = {
+def _build_template_workspace() -> None:
+    current_session().current_workspace = {
         "id": "INV-412",
         "title": "Ransomware Lateral Movement Case",
         "threatType": "Ransomware",
@@ -164,11 +169,11 @@ def _build_template_workspace():
     }
 
 
-async def show_case(manager, websocket=None):
+async def show_case(manager: ConnectionManager, websocket: WebSocket | None = None) -> None:
     """Send the case as it is now, never an older copy held across an await."""
     if not has_case():
         return
-    message = {"type": "workspace_mount", "workspace": S().current_workspace}
+    message = {"type": "workspace_mount", "workspace": current_session().current_workspace}
     if websocket is None:
         await manager.broadcast(message)
     else:
@@ -180,53 +185,53 @@ async def show_case(manager, websocket=None):
 _background_tasks: set[asyncio.Task] = set()  # the event loop keeps only weak references
 
 
-def remember(fn, *args, **kwargs) -> Future:
+def remember(fn: Callable[..., T], *args, **kwargs) -> Future[T]:
     """Start a memory write now. Restore and delete wait for writes started this way."""
-    pending = S().pending_saves
+    pending = current_session().pending_saves
     future = qdrant_memory.submit(fn, *args, **kwargs)
     pending.add(future)
     future.add_done_callback(pending.discard)
     return future
 
 
-def remember_history(**memory):
+def remember_history(**memory) -> None:
     """Chat and widget history. Dropped when the store can't keep up, so it never delays cases."""
-    pending = S().pending_history
+    pending = current_session().pending_history
     future = qdrant_memory.submit_low_priority(qdrant_memory.add_memory, **memory)
     if future is not None:
         pending.add(future)
         future.add_done_callback(pending.discard)
 
 
-async def discard_pending_history():
+async def discard_pending_history() -> None:
     """Before a delete: cancel queued history and wait only for writes already running."""
-    for future in list(S().pending_history):
+    for future in list(current_session().pending_history):
         if not future.cancel():
             await finish(future)
 
 
-async def finish(future: Future):
+async def finish(future: Future[T]) -> T:
     """Wait for a write. Cancelling the wait does not cancel the write."""
     return await asyncio.shield(asyncio.wrap_future(future))
 
 
-async def finish_pending_saves():
-    for future in list(S().pending_saves):
+async def finish_pending_saves() -> None:
+    for future in list(current_session().pending_saves):
         await finish(future)
 
 
 def _next_save_time() -> datetime:
     """Now, but always later than this visitor's previous save. The clock can return the same
     value twice, and "latest case" must not depend on a tie."""
-    visitor = S()
+    visitor = current_session()
     visitor.last_save_time = max(datetime.now(timezone.utc), visitor.last_save_time + timedelta(microseconds=1))
     return visitor.last_save_time
 
 
-def start_saving_case(status: str, *, strategy: str = "pending", notes: str = "", resolved: bool = False) -> Future:
+def start_saving_case(status: str, *, strategy: str = "pending", notes: str = "", resolved: bool = False) -> Future[bool]:
     """Snapshot the open case now and write it to Qdrant in a worker thread. The result
     is False when the write failed."""
-    visitor = S()
+    visitor = current_session()
     workspace = copy.deepcopy(visitor.current_workspace)
     return remember(
         qdrant_memory.add_investigation,
@@ -241,9 +246,9 @@ def start_saving_case(status: str, *, strategy: str = "pending", notes: str = ""
     )
 
 
-def warn_if_unsaved(manager, future: Future, case_id: str):
+def warn_if_unsaved(manager: ConnectionManager, future: Future[bool], case_id: str) -> None:
     """Tell the visitor later if a background save fails."""
-    async def watch():
+    async def watch() -> None:
         if not await finish(future):
             await manager.broadcast(agent_message(
                 f"⚠️ Case **{case_id}** could not be saved to memory. It stays on screen, but a restart would lose it."))
@@ -252,10 +257,10 @@ def warn_if_unsaved(manager, future: Future, case_id: str):
     task.add_done_callback(_background_tasks.discard)
 
 
-async def restore_latest_investigation(manager, websocket) -> bool:
+async def restore_latest_investigation(manager: ConnectionManager, websocket: WebSocket) -> bool:
     """Reopen the most recently saved case exactly as it was stored. Returns False
     when nothing restorable is saved, so the planner can answer instead."""
-    visitor = S()
+    visitor = current_session()
     saved = None
     if visitor.case_status != "active":
         await finish_pending_saves()

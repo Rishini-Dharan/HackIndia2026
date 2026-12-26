@@ -2,12 +2,14 @@
 
 from datetime import datetime, timezone
 
+from fastapi import WebSocket
+
 import anomaly_simulator
 import qdrant_memory
-from connections import agent_message
+from connections import ConnectionManager, agent_message
 from models import ContainmentRequest
 from panels import widget
-from session import S
+from session import current_session
 from workspace import finish, remember, show_case, start_saving_case
 
 RESULT_TEXT = {"block": "blocked", "rate-limit": f"rate-limited to {anomaly_simulator.RATE_LIMIT_PASS:.0%}",
@@ -19,7 +21,7 @@ def clock() -> str:
 
 
 def _post_mitigation_workspace(request: ContainmentRequest, outcome: str) -> dict:
-    visitor = S()
+    visitor = current_session()
     return {
         "id": visitor.case_id,
         "title": f"Post-Mitigation Monitoring — {visitor.case_id}",
@@ -45,8 +47,8 @@ def _post_mitigation_workspace(request: ContainmentRequest, outcome: str) -> dic
     }
 
 
-async def contain(manager, websocket, session_id: str, payload: dict, request_id: str | None = None):
-    visitor = S()
+async def contain(manager: ConnectionManager, websocket: WebSocket, session_id: str, payload: dict, request_id: str | None = None) -> None:
+    visitor = current_session()
     try:
         request = ContainmentRequest.parse(payload)
     except ValueError as e:
