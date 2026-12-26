@@ -58,7 +58,7 @@ export function sandboxReport(ws: InvestigationWorkspace, blockedIps: Set<string
         { type: 'section', content: '2. Evidence' },
         { type: 'list', content: ws.evidence },
         { type: 'section', content: '3. Actions taken' },
-        { type: 'paragraph', content: blockedIps.size ? `Contained: ${[...blockedIps].join(', ')}.` : 'No containment action has been taken.' },
+        { type: 'paragraph', content: blockedIps.size ? `Contained: ${[...blockedIps].join(', ')}.` : 'No source is contained now.' },
       ],
     },
     mountedAt: Date.now(),
@@ -213,6 +213,25 @@ export function sandboxContainedCase(ips: string[], strategy: string): Investiga
         mountedAt: Date.now()
       }
     ]
+  }
+}
+
+/** The case after its containment rule was removed. Matches end_containment() on the backend. */
+export function sandboxEndedCase(ws: InvestigationWorkspace): InvestigationWorkspace {
+  const source = caseSource(ws)
+  const note = `${source} was contained earlier. That rule has ended, so its traffic is analyzed again.`
+  return {
+    ...ws,
+    status: 'containment_ended',
+    title: `Containment ended: ${ws.id}`,
+    threatType: ws.threatType.replace(' (Neutralized)', ''),
+    hypothesis: `${sandboxCase().hypothesis} ${note}`,
+    layout: [
+      { id: 'ended-traffic', component: 'LiveTrafficChart', mountedAt: Date.now(),
+        props: { title: `Traffic from ${source}`, description: 'Simulated traffic since the containment ended' } },
+      { id: 'ended-containment', component: 'MitigationAction', mountedAt: Date.now(),
+        props: { title: 'Contain again', description: note, threatIps: [source], attackType: 'Ransomware', severity: 'high' } },
+    ],
   }
 }
 

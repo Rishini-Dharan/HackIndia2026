@@ -12,7 +12,7 @@ import { create } from 'zustand'
 import { BACKEND_URL, withToken } from './config'
 import {
   FALSE_POSITIVE_REPLY, SANDBOX_ALERT, SANDBOX_ATTACKER, generateAttackEvent, generateBaselineEvent, sandboxCase,
-  caseSource, sandboxComparison, sandboxContainedCase, sandboxFalsePositive, sandboxIncidents, sandboxReply, sandboxReport, withWidget,
+  caseSource, sandboxComparison, sandboxContainedCase, sandboxEndedCase, sandboxFalsePositive, sandboxIncidents, sandboxReply, sandboxReport, withWidget,
 } from './sandbox'
 import type { ChatMessage, InvestigationWorkspace, TelemetryEvent, WebSocketState, WidgetDescriptor } from './types'
 
@@ -553,8 +553,10 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
         const ips = (payload.ips as string[]) || []
         const nextBlocked = new Set(get().blockedIps)
         ips.forEach(ip => nextBlocked.delete(ip))
-        set({ blockedIps: nextBlocked })
-        
+        const active = get().activeWorkspace
+        const ended = active?.status === 'neutralized' && !nextBlocked.has(caseSource(active)) ? sandboxEndedCase(active) : null
+        set({ blockedIps: nextBlocked, ...(ended ? { activeWorkspace: ended, mountedWidgets: ended.layout } : {}) })
+
         // Broadcast confirmation
         sandboxLater(() => {
           const unblockMsg: ChatMessage = {
@@ -608,7 +610,8 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
           // As on the backend, a case closes only when its own source is contained.
           const active = get().activeWorkspace
           const isOpen = active !== null && (active.status ?? 'active') === 'active'
-          const closesCase = isOpen && ips.includes(caseSource(active))
+          // A case whose rule ended can be contained again.
+          const closesCase = active !== null && active.status !== 'false_positive' && ips.includes(caseSource(active))
           const outcome = closesCase ? `\n\nCase **${active.id}** is marked as neutralized.`
             : isOpen ? `\n\n⚠️ Case **${active.id}** is still open: its attacker \`${caseSource(active)}\` is not contained.` : ''
           const confirmMsg: ChatMessage = {

@@ -37,6 +37,7 @@ class Settings(BaseModel):
     max_connections_per_ip: int = Field(default=30, ge=1)
     # Below ingest_takeover_seconds, or the simulator would resume between batches.
     ingest_wait_seconds: float = Field(default=1, gt=0)  # for browsers to receive a batch before /ingest answers
+    missed_notice_seconds: float = Field(default=60, ge=0)  # tell a slow visitor about skipped events at most this often
     send_timeout_seconds: float = Field(default=5, gt=0)  # a browser that stops reading is disconnected
     max_ingest_bytes: int = Field(default=1_000_000, ge=1000)
     idle_session_seconds: int = Field(default=3600, ge=60)
