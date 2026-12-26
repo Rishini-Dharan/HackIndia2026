@@ -84,5 +84,13 @@ tick()
 fire(800)
 assert.ok(state().activeWorkspace, 'a new simulation opens a new case')
 
+state().sendAction({ action: 'isolate_ip', ips: ['192.168.1.10'], strategy: 'quarantine' })
+fire(1500)
+assert.notEqual(state().activeWorkspace.status, 'neutralized', 'containing only the target leaves the case open')
+assert.match(state().messages.at(-1).content, /45\.33\.12\.99` is not contained/)
+state().sendAction({ action: 'isolate_ip', ips: ['45.33.12.99'], strategy: 'block' })
+fire(1500)
+assert.equal(state().activeWorkspace.status, 'neutralized', 'containing the attacker closes the case')
+
 process.stdout.write('Sandbox walkthrough and switch to live work\n')
 process.exit(0)

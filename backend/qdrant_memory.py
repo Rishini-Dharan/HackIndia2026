@@ -81,6 +81,12 @@ def _prepare_collection(client: QdrantClient) -> None:
         client.create_payload_index(COLLECTION_NAME, field_name=field_name, field_schema=PayloadSchemaType.KEYWORD)
     client.create_payload_index(COLLECTION_NAME, field_name="timestamp",  # newest case first
                                 field_schema=PayloadSchemaType.DATETIME)
+    # Older versions stored every chat message, which nothing reads any more.
+    try:
+        client.delete(COLLECTION_NAME, wait=False, points_selector=FilterSelector(filter=Filter(must=[
+            FieldCondition(key="category", match=MatchAny(any=["chat_history", "widget_actions"]))])))
+    except Exception as e:
+        print(f"[QDRANT] Old chat history could not be deleted: {error_name(e)}")
 
 
 _remote_client: QdrantClient | None = None
@@ -176,16 +182,16 @@ def submit(fn: Callable[..., T], *args: Any, **kwargs: Any) -> Future[T]:
     return _WORKERS.submit(context.run, lambda: fn(*args, **kwargs))
 
 
-# Chat history and traces have their own small pool and a bounded queue: when the store is
-# slow they are dropped instead of holding up saves and reads for every visitor.
-_LOW_PRIORITY_WORKERS = ThreadPoolExecutor(max_workers=settings.history_workers, thread_name_prefix="qg-history")
+# Traces have their own small pool and a bounded queue: when their server is slow they are
+# dropped instead of holding up saves and reads for every visitor.
+_LOW_PRIORITY_WORKERS = ThreadPoolExecutor(max_workers=settings.history_workers, thread_name_prefix="qg-low")
 _low_priority_slots = threading.BoundedSemaphore(settings.max_queued_history)
 
 
 def submit_low_priority(fn: Callable[..., T], *args: Any, **kwargs: Any) -> Future[T] | None:
     """Like submit(), but returns None and does nothing when the queue is full."""
     if not _low_priority_slots.acquire(blocking=False):
-        print("[QDRANT] History queue is full; dropped a write.")
+        print("[QDRANT] Low-priority queue is full; dropped a task.")
         return None
     context = contextvars.copy_context()
     future = _LOW_PRIORITY_WORKERS.submit(context.run, lambda: fn(*args, **kwargs))
@@ -245,7 +251,7 @@ def get_embedding(text: str) -> list[float]:
         except Exception as e:
             print(f"[QDRANT] Gemini embedding failed: {type(e).__name__}. Falling back...")
             
-    if OPENAI_API_KEY:
+    if OPENAI_API_KEY and not GEMINI_API_KEY:  # its vectors would not fit a Gemini-sized collection
         try:
             headers = {
                 "Authorization": f"Bearer {OPENAI_API_KEY}",
@@ -378,11 +384,6 @@ def add_investigation(
         "timestamp": timestamp or datetime.now(timezone.utc).isoformat(),
     }
     return add_memory(fact_text, category="investigations", metadata=metadata)
-
-
-def get_active_investigations() -> list[dict]:
-    """Retrieves list of active/saved investigations from Qdrant memory."""
-    return search_memory("active cases", limit=10, category="investigations")
 
 
 def get_latest_investigation() -> dict | None:

@@ -27,10 +27,12 @@ class Settings(BaseModel):
     chats_per_minute: int = Field(default=10, ge=1)
     chats_per_minute_per_ip: int = Field(default=40, ge=1)
     actions_per_minute: int = Field(default=60, ge=1)
+    messages_per_minute: int = Field(default=300, ge=1)  # of any kind; beyond it the connection is closed
     max_sessions: int = Field(default=2000, ge=10)
     # Each connected visitor costs simulator time twice a second, so connections are capped too.
     max_connections: int = Field(default=150, ge=1)
     max_connections_per_ip: int = Field(default=30, ge=1)
+    send_timeout_seconds: float = Field(default=5, gt=0)  # a browser that stops reading is disconnected
     max_ingest_bytes: int = Field(default=1_000_000, ge=1000)
     idle_session_seconds: int = Field(default=3600, ge=60)
     max_chat_chars: int = Field(default=2000, ge=1)
@@ -61,7 +63,7 @@ class Settings(BaseModel):
     openai_embedding_model: str = "text-embedding-3-small"
     memory_workers: int = Field(default=16, ge=1)
     history_workers: int = Field(default=4, ge=1)
-    max_queued_history: int = Field(default=200, ge=1)  # chat history writes beyond this are dropped
+    max_queued_history: int = Field(default=200, ge=1)  # low-priority work (traces) beyond this is dropped
     openai_api_url: str = "https://api.openai.com/v1"  # embeddings and planner
 
     # Planner calls. Reasoning models spend part of the output cap on reasoning.

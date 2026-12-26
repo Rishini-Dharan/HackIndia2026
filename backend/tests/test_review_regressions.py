@@ -371,19 +371,7 @@ def test_server_log_hides_query_strings(logger, template, args):
     assert "secret" not in record.getMessage() and "/ws/chat?[hidden]" in record.getMessage()
 
 
-def test_history_writes_never_hold_up_cases(monkeypatch, slow_memory):
-    v = Visitor()
-
-    async def go():
-        for _ in range(30):
-            workspace.remember_history(text="x", category="chat_history")
-        started = time.perf_counter()
-        await qdrant_memory.run_async(lambda: None)
-        waited = time.perf_counter() - started
-        await workspace.discard_pending_history()
-        assert waited < 0.2 and not v.session.pending_history
-    v._run(go)
-
+def test_low_priority_work_is_dropped_when_its_queue_is_full(monkeypatch):
     monkeypatch.setattr(qdrant_memory, "_low_priority_slots", threading.BoundedSemaphore(1))
     held = qdrant_memory.submit_low_priority(time.sleep, 0.2)
     assert qdrant_memory.submit_low_priority(time.sleep, 0) is None

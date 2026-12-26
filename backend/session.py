@@ -40,7 +40,6 @@ class Session:
     # simulation and containment (anomaly_simulator)
     is_attack_active: bool = False
     blocked_ips: set = field(default_factory=set)
-    mitigation_time: float | None = None
     recent_events: deque[tuple[float, ClassifiedEvent]] = field(default_factory=lambda: deque(maxlen=1000))
     # Kept apart from recent_events, where ordinary traffic would push them out within minutes.
     recent_detections: deque[tuple[float, ClassifiedEvent]] = field(
@@ -64,13 +63,13 @@ class Session:
     false_positives: set = field(default_factory=set)  # dismissed sources the operator judged legitimate
     acknowledged: set = field(default_factory=set)  # incident ids
     pending_saves: set = field(default_factory=set)  # memory writes still running
-    pending_history: set = field(default_factory=set)  # low-priority writes still queued or running
     events_seen: int = 0
     detections_seen: int = 0
     # connection and limits
     connections: int = 0
     client_ip: str | None = None
     action_times: deque = field(default_factory=deque)
+    message_times: deque = field(default_factory=deque)
     agent_mode: dict | None = None  # what answered this visitor's last message
 
 
@@ -150,6 +149,16 @@ def allow_action(session: "Session", now: float | None = None) -> bool:
     if not _has_room(session.action_times, ACTIONS_PER_MINUTE, now):
         return False
     session.action_times.append(now)
+    return True
+
+
+def allow_message(session: "Session", now: float | None = None) -> bool:
+    """Limit messages of every kind, including malformed ones and those the other limits
+    refused, since each still gets an answer."""
+    now = time.time() if now is None else now
+    if not _has_room(session.message_times, settings.messages_per_minute, now):
+        return False
+    session.message_times.append(now)
     return True
 
 

@@ -13,11 +13,10 @@ from commands import close_as_false_positive, handle_workspace_command
 from connections import ConnectionManager, agent_message
 from containment import clock, contain
 from llm_orchestrator import plan_investigation
-from models import ChatReply, WidgetReply, parse_ips, parse_replies, request_id_of
+from models import parse_ips, parse_replies, request_id_of
 from session import current_session
 from settings import settings
-from workspace import (discard_pending_history, finish, finish_pending_saves, has_case, remember, remember_history,
-                       reset_current_workspace, temporary_storage_note)
+from workspace import finish, finish_pending_saves, has_case, remember, reset_current_workspace, temporary_storage_note
 
 __all__ = ["ConnectionManager", "handle_ws_message", "reset_current_workspace", "session_state"]
 
@@ -63,7 +62,6 @@ async def _clear_memory(manager: ConnectionManager, websocket: WebSocket, reques
     reset_current_workspace()
     await manager.broadcast({"type": "session_cleared"})
     # A write still in flight would bring deleted data back.
-    await discard_pending_history()
     await finish_pending_saves()
     if await qdrant_memory.run_async(qdrant_memory.clear_memories):
         await manager.send_personal(websocket, agent_message("🧹 Saved cases, containment rules and the workspace were deleted."))
@@ -154,24 +152,10 @@ async def _handle_action(manager: ConnectionManager, websocket: WebSocket, sessi
                                  request_id)
 
 
-async def _answer_with_planner(manager: ConnectionManager, websocket: WebSocket, session_id: str, user_text: str) -> None:
-    remember_history(text=f"User asked: {user_text}", category="chat_history",
-                     metadata={"session_id": session_id, "speaker": "user"})
-
-    replies = parse_replies(await plan_investigation(user_text))
-    for reply in replies:
+async def _answer_with_planner(manager: ConnectionManager, websocket: WebSocket, user_text: str) -> None:
+    for reply in parse_replies(await plan_investigation(user_text)):
         await manager.send_personal(websocket, reply.model_dump())
     await manager.send_personal(websocket, {"type": "agent_mode", **(current_session().agent_mode or llm_orchestrator.LAST_MODE)})
-
-    for reply in replies:
-        if isinstance(reply, ChatReply):
-            text, category, extra = f"Agent answered: {reply.content}", "chat_history", {"speaker": "agent"}
-        elif isinstance(reply, WidgetReply):
-            text = f"Agent mounted widget: {reply.component} (ID: {reply.id})"
-            category, extra = "widget_actions", {"component": reply.component}
-        else:
-            text, category, extra = f"Agent showed the example workspace: {reply.workspace.title}", "widget_actions", {}
-        remember_history(text=text, category=category, metadata={"session_id": session_id, **extra})
 
 
 async def handle_ws_message(manager: ConnectionManager, websocket: WebSocket, session_id: str, data: Any) -> None:
@@ -219,4 +203,4 @@ async def handle_ws_message(manager: ConnectionManager, websocket: WebSocket, se
         return
 
     if not await handle_workspace_command(manager, websocket, user_text):
-        await _answer_with_planner(manager, websocket, session_id, user_text)
+        await _answer_with_planner(manager, websocket, user_text)

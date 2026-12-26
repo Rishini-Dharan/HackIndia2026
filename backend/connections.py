@@ -1,5 +1,6 @@
 """WebSocket connections, grouped by visitor."""
 
+import asyncio
 import uuid
 from collections import Counter
 from collections.abc import Mapping
@@ -25,6 +26,7 @@ class ConnectionManager:
         self.owner: dict[str, str] = {}  # connection id -> client id
         self.open_slots = 0
         self.slots_by_address: Counter[str] = Counter()
+        self._closing: set[asyncio.Task] = set()  # the event loop keeps only weak references
 
     def reserve(self, address: str | None) -> bool:
         """Take a connection slot, or return False when the server or this address is full.
@@ -59,9 +61,32 @@ class ConnectionManager:
     def connected_client_ids(self) -> set[str]:
         return set(self.owner.values())
 
+    async def _send(self, websocket: WebSocket, message: Mapping[str, Any]) -> None:
+        """A browser that stops reading would otherwise hold up its sender until the
+        server's ping gives up on it, about 40 seconds later."""
+        try:
+            async with asyncio.timeout(settings.send_timeout_seconds):
+                await websocket.send_json(message)
+        except TimeoutError:
+            print("[WS] Closing a connection that stopped reading.")
+            for conn_id in [c for c, ws in self.active_connections.items() if ws is websocket]:
+                self.disconnect(conn_id)
+            # Closing waits for the same browser, so nobody waits for it.
+            task = asyncio.create_task(self._close(websocket))
+            self._closing.add(task)
+            task.add_done_callback(self._closing.discard)
+            raise
+
+    @staticmethod
+    async def _close(websocket: WebSocket) -> None:
+        try:
+            await websocket.close(code=1013)  # try again later
+        except Exception as e:
+            print(f"[WS] Close failed: {type(e).__name__}")
+
     async def send_personal(self, websocket: WebSocket, message: Mapping[str, Any]) -> None:
         try:
-            await websocket.send_json(message)
+            await self._send(websocket, message)
         except Exception as e:
             # Usually a closed tab; the receive loop cleans the connection up.
             print(f"[WS] Send failed: {type(e).__name__}")
@@ -78,7 +103,7 @@ class ConnectionManager:
             if self.owner.get(conn_id) != client_id:
                 continue
             try:
-                await websocket.send_json(message)
+                await self._send(websocket, message)
             except Exception:
                 disconnected.append(conn_id)
         for conn_id in disconnected:

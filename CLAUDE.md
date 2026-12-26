@@ -10,9 +10,9 @@ FastAPI backend (`backend/`), React and Zustand frontend (`frontend/`), Java tel
 ## Use these instead of writing your own
 - Limits and timings: `backend/settings.py`. Don't put new constants in modules.
 - Visitor state: `session.current_session()`. Never keep per-visitor state in module globals.
-- Rate limits: `session.allow_chat`, `session.allow_action`. Connection limits: `ConnectionManager.reserve`.
+- Rate limits: `session.allow_chat`, `session.allow_action`, `session.allow_message` (all messages). Connection limits: `ConnectionManager.reserve`.
 - "Saved" messages: add `workspace.temporary_storage_note()`, which warns while Qdrant Cloud is unreachable.
-- Memory: `workspace.remember` for writes that matter, `workspace.remember_history` for chat history (dropped under load), `qdrant_memory.run_async` to read. All stay off the event loop.
+- Memory: `workspace.remember` for writes, `qdrant_memory.run_async` to read. All stay off the event loop.
 - Sending: `ConnectionManager`. Use `send_error` for a request that did nothing, and pass its `requestId`.
 - Typed shapes (events, widgets, messages) and IP parsing: `backend/models.py`.
 - Planner: `llm_orchestrator.py` (providers), `planner_tools.py` (prompt, tool schema, live data), `scripted_planner.py` (keyword answers), `llm_budget.py` (rate limits).
