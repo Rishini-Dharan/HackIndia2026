@@ -21,11 +21,13 @@ import hmac
 from ipaddress import ip_address
 from datetime import datetime, timezone
 import time
+from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from fastapi.middleware.cors import CORSMiddleware
 
+from models import request_id_of
 from ws_handler import ConnectionManager, handle_ws_message, session_state
 import anomaly_simulator as sim
 import session
@@ -137,18 +139,36 @@ class IngestEvent(BaseModel):
 
 
 class IngestBatch(BaseModel):
-    events: list[IngestEvent] = Field(max_length=1000)
+    events: list[Any] = Field(max_length=1000, description="IngestEvent objects; each one is validated on its own")
+
+
+MAX_REPORTED_ERRORS = 5
+
+
+def _validate_events(raw_events: list) -> tuple[list[dict], list[dict]]:
+    """Valid events, and the reason each other one was rejected."""
+    valid, rejected = [], []
+    for index, raw in enumerate(raw_events):
+        try:
+            valid.append(IngestEvent.model_validate(raw).model_dump())
+        except ValidationError as e:
+            first = e.errors()[0]
+            rejected.append({"index": index, "field": ".".join(map(str, first["loc"])), "reason": first["msg"]})
+    return valid, rejected
 
 
 @app.post("/ingest")
 async def ingest(batch: IngestBatch, x_ingest_token: str | None = Header(default=None)):
     """Receives parsed telemetry batches from the Java ingestion service.
-    While batches keep arriving, the built-in simulator stays paused."""
+    While batches keep arriving, the built-in simulator stays paused. One bad event
+    doesn't cost the rest of its batch: it is counted in `rejected`."""
     if not _token_ok(INGEST_TOKEN, x_ingest_token):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or missing X-Ingest-Token")
-    if batch.events:
+    events, rejected = _validate_events(batch.events)
+    if rejected and not events:
+        raise HTTPException(422, {"message": "every event was rejected", "errors": rejected[:MAX_REPORTED_ERRORS]})
+    if events:
         sim.LAST_INGEST_AT = time.time()
-    events = [ev.model_dump() for ev in batch.events]
 
     # Real telemetry is the shared network view: every connected visitor's session
     # classifies it with its own detector and blocklist. The default session always
@@ -163,7 +183,10 @@ async def ingest(batch: IngestBatch, x_ingest_token: str | None = Header(default
                 found += bool(result.get("is_threat"))
         if client_id == session.DEFAULT_CLIENT_ID:
             threats = found
-    return {"accepted": len(batch.events), "threats": threats}
+    summary = {"accepted": len(events), "threats": threats}
+    if rejected:
+        summary |= {"rejected": len(rejected), "errors": rejected[:MAX_REPORTED_ERRORS]}
+    return summary
 
 
 @app.websocket("/ws/chat")
@@ -207,7 +230,8 @@ async def ws_chat(websocket: WebSocket):
                 except Exception as e:
                     # One bad message must not cost the visitor their connection.
                     print(f"[WS] Error for {session_id}: {type(e).__name__}: {e}")
-                    await manager.send_error(websocket, "Something went wrong handling that. Please try again.")
+                    await manager.send_error(websocket, "Something went wrong handling that. Please try again.",
+                                             request_id_of(data))
     except WebSocketDisconnect:
         pass
     except Exception as e:

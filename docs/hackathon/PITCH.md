@@ -47,14 +47,14 @@ We are pitching a movement—a fundamental shift in how humans interact with sof
   > *"When I interact with the AI to ask questions, the workspace evolves. The AI pulls historical data and renders a baseline comparison card grid directly into the workspace. The interface adapts to the conversation."*
 
 * **Step 4: The Hypothesis Shift (Type: "this is a false positive backup admin session")**
-  *(Watch the containment widgets disappear, and authentication timelines slide in)*
+  *(Watch the containment widgets disappear, and the case verdict slide in)*
   > *"But the AI is not rigid. Watch what happens when I provide critical context: 'This is a false alarm from a backup session.'* 
   > 
   > **The AI no longer believes this is ransomware. Watch what happens.**
   > 
-  > *Again, notice: I didn't say 'hide the graph' or 'show me log timelines.' I simply updated the AI's understanding. Because the AI's decisions changed, the workspace changed. The containment panels are dismantled, and verification baselines slide in. The software is adapting itself to the problem."*
+  > *Again, notice: I didn't say 'hide the graph.' I simply updated the AI's understanding. Because the AI's decisions changed, the workspace changed. The containment panels are dismantled, and the case records my verdict. The software is adapting itself to the problem."*
 
-* **Step 5: Long-Term Memory (Refresh page, type: "What did we do about INV-412?")**
+* **Step 5: Long-Term Memory (Refresh page, type: "continue")**
   > *"Even if I close the tab, Q-Guardian has long-term memory. It queries our memory vector database to reconstruct the exact state of our previous session instantly."*
 
 ### Part 3: The Closing (The AI Shift) — 45 Seconds

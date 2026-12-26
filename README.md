@@ -86,8 +86,10 @@ graph LR
 - `backend/main.py`: WebSocket `/ws/chat`, `POST /ingest`, `/health` (reports planner mode and telemetry source).
 - `backend/ml_detector.py`, `backend/ml/train.py`: detector and training script.
 - `backend/llm_orchestrator.py`: planner, tool schema, `WidgetCall` validation, visible fallback.
-- `backend/ws_handler.py`: actions (isolate, false positive, report), and investigation state saved to Qdrant.
-- `frontend/src/store/useWebSocketStore.ts`: socket state, plus the browser sandbox used when no backend answers.
+- `backend/ws_handler.py`: routes messages to chat commands (`commands.py`), containment (`containment.py`) or the planner.
+- `backend/workspace.py`: the open case, and saving it to and restoring it from Qdrant.
+- `backend/settings.py`: every limit and timing, with its default.
+- `frontend/src/store/useWebSocketStore.ts`: socket state. `sandbox.ts` next to it is the browser sandbox used when no backend answers.
 
 ## Run it
 
@@ -105,6 +107,8 @@ cd telemetry-ingestion && javac TelemetryIngestion.java && java TelemetryIngesti
 
 Optional `.env` in the repo root: `GROQ_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `QDRANT_URL`, `QDRANT_API_KEY`, `LLM_PROVIDER` (`groq`/`openai`/`ollama`/`mock`).
 
+Limits have working defaults in `backend/settings.py`; override one with `QG_<NAME>`, for example `QG_CHATS_PER_MINUTE=20`. `LLM_MAX_OUTPUT_TOKENS` (default 2048) caps each planner answer. Every planner call logs its model, latency and token counts; set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (and `LANGFUSE_HOST` outside the EU region) to send the same numbers to Langfuse. Prompts and answers are never sent there.
+
 ## Tests and reproducing the numbers
 
 ```bash
@@ -118,7 +122,7 @@ CI runs the backend tests, compiles and smoke-tests the Java parser, and builds 
 
 ## Deploying the backend
 
-Set `QG_INGEST_TOKEN` on any public deployment (`render.yaml` generates one) and give the same value to the ingester, which sends it as `X-Ingest-Token`. `QG_WS_TOKEN` (frontend: `VITE_WS_TOKEN`) locks the WebSocket for private deployments. Don't set it for the public demo: a token in a static bundle is visible to anyone.
+Set `QG_INGEST_TOKEN` on any public deployment (`render.yaml` generates one) and give the same value to the ingester, which sends it as `X-Ingest-Token`. Docker Compose publishes the backend on `127.0.0.1` only, because its default token is public. `/ingest` checks each event on its own: a bad one is counted in `rejected` and the rest of the batch still goes through. `QG_WS_TOKEN` (frontend: `VITE_WS_TOKEN`) locks the WebSocket for private deployments. Don't set it for the public demo: a token in a static bundle is visible to anyone.
 
 
 `render.yaml` deploys the backend as a Render web service. After it is up, set the repository variable `VITE_WS_URL=wss://<service>.onrender.com/ws/chat` and re-run the Pages workflow, and the live demo will use the real backend instead of the sandbox.

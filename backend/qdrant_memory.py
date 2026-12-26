@@ -9,9 +9,12 @@ or falls back to deterministic local hashing vectors.
 """
 
 import asyncio
+import contextvars
 import os
 import hashlib
 import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
 import numpy as np
 import httpx
 from qdrant_client import QdrantClient
@@ -93,15 +96,22 @@ except Exception as e:
     print(f"[QDRANT] Warning initializing collection: {e}")
 
 
-# Calls run in worker threads (see run_async); the local store is not thread-safe.
-_LOCK = threading.RLock()
+# Calls run in worker threads. The local store is not thread-safe, so it needs a lock; the
+# cloud client is plain HTTP, and locking it would make visitors wait for each other.
+_LOCK = nullcontext() if STORE == "qdrant-cloud" else threading.RLock()
+_WORKERS = ThreadPoolExecutor(max_workers=16, thread_name_prefix="qg-memory")
+
+
+def submit(fn, *args, **kwargs) -> Future:
+    """Start a memory call in a worker thread. Embedding and Qdrant calls are blocking HTTP
+    and would freeze telemetry for every visitor on the event loop. The active session is a
+    context variable, so the context is copied into the worker."""
+    context = contextvars.copy_context()
+    return _WORKERS.submit(context.run, lambda: fn(*args, **kwargs))
 
 
 async def run_async(fn, *args, **kwargs):
-    """Run a memory call off the event loop. Embedding and Qdrant calls are blocking HTTP,
-    and awaiting them inline would freeze telemetry for every visitor. The active session
-    is a context variable, which to_thread copies into the worker."""
-    return await asyncio.to_thread(fn, *args, **kwargs)
+    return await asyncio.wrap_future(submit(fn, *args, **kwargs))
 
 
 def _get_hashing_embedding(text: str, dimensions: int = 384) -> list[float]:
@@ -231,15 +241,17 @@ def search_memory(query: str, limit: int = 5, category: str = None) -> list[dict
         return []
 
 
-def clear_memories():
-    """Deletes the active visitor's memories only."""
+def clear_memories() -> bool:
+    """Deletes the active visitor's memories only. False when the store refused."""
     from qdrant_client.models import FilterSelector
     try:
         with _LOCK:
             qdrant_client.delete(collection_name=COLLECTION_NAME, points_selector=FilterSelector(filter=_scope()))
         print("[QDRANT] Cleared memories for this session.")
+        return True
     except Exception as e:
         print(f"[QDRANT] Error clearing memories: {e}")
+        return False
 
 
 def add_investigation(
@@ -255,6 +267,7 @@ def add_investigation(
     next_suggested_action: str = "",
     resolved: bool = False,
     workspace: dict | None = None,
+    timestamp: str | None = None,
 ) -> bool:
     """Helper to store a structured investigation profile in vector memory.
     `workspace` is a full snapshot so the case can be reopened exactly as it was."""
@@ -278,7 +291,7 @@ def add_investigation(
         "next_suggested_action": next_suggested_action,
         "resolved": resolved,
         "workspace": workspace,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": timestamp or datetime.now(timezone.utc).isoformat(),
     }
     return add_memory(fact_text, category="investigations", metadata=metadata)
 

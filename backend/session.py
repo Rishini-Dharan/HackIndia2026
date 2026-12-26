@@ -18,10 +18,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from ml_detector import MLAnomalyDetector
+from models import ContainmentRule
+from settings import settings
 
 DEFAULT_CLIENT_ID = "_default"
 CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
-IDLE_SESSION_TTL_SECONDS = 3600
+IDLE_SESSION_TTL_SECONDS = settings.idle_session_seconds
 
 
 @dataclass
@@ -45,8 +47,8 @@ class Session:
     detections_by_src: dict = field(default_factory=dict)
     attack_family: str | None = None  # UNSW-NB15 family replayed by the current simulated attack
     sim_attacker: str = "45.33.12.99"  # source address of the current simulated attack
-    # containment rules: ip -> {strategy, scope, expires, hours}; blocked_ips holds the same keys
-    containment: dict = field(default_factory=dict)
+    containment: dict[str, ContainmentRule] = field(default_factory=dict)  # blocked_ips holds the same keys
+    expired_rules: list[str] = field(default_factory=list)  # expired, visitor not told yet
     # investigation bookkeeping
     last_case_id: str = ""
     hypothesis: str = ""  # as first detected, kept for reports
@@ -55,6 +57,7 @@ class Session:
     pending_cases: dict = field(default_factory=dict)  # src ip -> (time, event), seen while another case is open
     dismissed: dict = field(default_factory=dict)  # src ip -> time the operator dismissed it
     acknowledged: set = field(default_factory=set)  # incident ids
+    pending_saves: set = field(default_factory=set)  # memory writes still running
     events_seen: int = 0
     detections_seen: int = 0
     # connection and limits
@@ -79,8 +82,8 @@ def get_or_create(client_id: str) -> Session:
         _enforce_session_cap()
         sess = SESSIONS[client_id] = Session(client_id=client_id)
         with use_session(sess):
-            import ws_handler
-            ws_handler.reset_current_workspace()
+            import workspace
+            workspace.reset_current_workspace()
     sess.last_seen = time.time()
     return sess
 
@@ -103,12 +106,12 @@ def use_session(sess: Session):
         _current.reset(token)
 
 
-CHATS_PER_MINUTE = 10
-ACTIONS_PER_MINUTE = 60
+CHATS_PER_MINUTE = settings.chats_per_minute
+ACTIONS_PER_MINUTE = settings.actions_per_minute
 # A client id is chosen by the browser, so the per-visitor limit alone can be reset
 # by picking a new one. This second limit follows the network address.
-CHATS_PER_MINUTE_PER_IP = 40
-MAX_SESSIONS = 2000
+CHATS_PER_MINUTE_PER_IP = settings.chats_per_minute_per_ip
+MAX_SESSIONS = settings.max_sessions
 _ip_chat_times: dict[str, deque] = {}
 
 

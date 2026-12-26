@@ -25,7 +25,7 @@ To make it as easy as possible for the judges to comprehend the full power of Q-
    - *Result*: The firewall blocks the source, the live traffic chart immediately drops to zero, and the workspace recomposes to a post-mitigation stable state.
 5. **Step 5: False Positive Check**
    - *Action*: Click `5. False Positive Check`.
-   - *Result*: Emulates a scenario where the operator identifies the anomaly as an admin backup. The AI replans, replaces the containment tools, and mounts the **Kerberos Authentication Log Timeline** widget.
+   - *Result*: Emulates a scenario where the operator identifies the anomaly as an admin backup. The case closes on the operator's word, the containment tools are replaced by a **Case Verdict** panel, and alerts from that source pause for 10 minutes.
 6. **Step 6: Gen Incident Report**
    - *Action*: Click `6. Gen Incident Report`.
    - *Result*: The AI dynamically compiles all mitigation history, blocked IPs, and telemetry logs into an structured **Executive Incident Document** on the workspace.
@@ -184,11 +184,11 @@ StageActionVisual OutputNarrated Story
    
 "***5. Layout Modification (WOW Moment 2)**Type: *"hide network graph"*The network graph topology widget animates and disappears from the grid, adjusting other widgets.*"The operator controls the real estate. Command the AI to declutter, and the graph vanishes instantly, expanding space for log analysis."
 
-"***6. Hypothesis Revision (WOW Moment 3)**Type: *"this is a false positive backup admin session"*Banner turns blue/green (False Positive). Topology and Mitigation widgets vanish. Active Auth Timeline logs and Security Baseline cards slide in.*"The AI is not hardcoded. When the operator inputs administrative context, the AI replans. It discards the ransomware hypothesis, dismantles containment panels, and assembles verification log timelines."
+"***6. Hypothesis Revision (WOW Moment 3)**Type: *"this is a false positive backup admin session"*Banner turns blue/green (False Positive). Topology and Mitigation widgets vanish. A Case Verdict panel slides in.*"The AI is not hardcoded. When the operator inputs administrative context, the AI replans. It discards the ransomware hypothesis, dismantles the containment panels, and records the operator's verdict."
 
 "***7. Report Gen**Type: *"generate executive report"*A styled document editor slides in detailing the incident analysis and blocks.*"With a single query, we request an executive summary. The AI compiles log history and embeds a formatted report document directly into the console."
 
-"***8. The Memory**Refresh page, type: *"What did we do about INV-412?"*Canvas mounts the neutralized rules and history log.*"Even after closing the workspace, the memory persists. The AI queries Qdrant to pull historical evidence, demonstrating fully stateful SOC memory."*
+"***8. The Memory**Refresh page, type: *"continue"*Canvas mounts the neutralized rules and history log.*"Even after closing the workspace, the memory persists. The AI queries Qdrant to pull historical evidence, demonstrating fully stateful SOC memory."*
 
 ---
 

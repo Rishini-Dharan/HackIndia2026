@@ -1,0 +1,265 @@
+"""
+The investigation workspace: building it from a detection, saving it and reopening it.
+
+Rule for everything that changes a case: finish the change before the first `await`.
+asyncio only switches tasks at an await, so no other task can see or overwrite a
+half-changed case.
+"""
+
+import asyncio
+import copy
+import re
+from concurrent.futures import Future
+from datetime import datetime, timezone
+
+from pydantic import ValidationError
+
+import qdrant_memory
+from connections import agent_message
+from models import SavedCase
+from session import S
+
+TEMPLATE_EVIDENCE = ["No live detection yet: workspace opened from the demo template."]
+
+# Addresses baked into the demo template. A live detection swaps in its own.
+TEMPLATE_ATTACKER, TEMPLATE_VICTIM = "45.33.12.99", "192.168.1.10"
+TEMPLATE_CASE_ID = "INV-412"
+
+HYPOTHESES = {
+    "Ransomware": "External endpoint {src} is pushing bulk SMB transfers to {dst}, consistent with ransomware lateral movement.",
+    "DDoS": "{src} is flooding {dst} with a high connection rate on a single service.",
+    "PortScan": "{src} is probing many services on {dst}, consistent with reconnaissance.",
+    "BruteForce": "{src} is making repeated SSH connections to {dst}, consistent with password guessing.",
+    "Exploit": "{src} is sending flows to {dst} that match known exploit traffic.",
+    "Fuzzing": "{src} is sending malformed or randomized input to {dst}, consistent with fuzzing.",
+    "GenericAttack": "{src} is sending {dst} traffic the detector scores as an attack; the family model calls it generic.",
+}
+
+
+# Whole addresses only: "192.168.1.10" must not match inside "192.168.1.100".
+_TEMPLATE_VALUES = re.compile(
+    r"(?<![\w.])(?:" + "|".join(map(re.escape, (TEMPLATE_ATTACKER, TEMPLATE_VICTIM, TEMPLATE_CASE_ID))) + r")(?!\w|\.\d)")
+
+
+def retarget(obj):
+    """Fill the demo template with the live attacker, victim and case id. Only for
+    template content: real data may legitimately contain the same addresses."""
+    live = {TEMPLATE_ATTACKER: S().attacker_ip, TEMPLATE_VICTIM: S().victim_ip, TEMPLATE_CASE_ID: S().case_id}
+    if isinstance(obj, str):
+        return _TEMPLATE_VALUES.sub(lambda m: live[m.group(0)], obj)
+    if isinstance(obj, list):
+        return [retarget(v) for v in obj]
+    if isinstance(obj, dict):
+        return {k: retarget(v) for k, v in obj.items()}
+    return obj
+
+
+def has_case() -> bool:
+    """Whether a real case (not the demo template) is on screen."""
+    return bool(S().case_status)
+
+
+def _evidence_from(event: dict) -> list[str]:
+    return [
+        f"{event['bytes']:,} bytes from {event['src_ip']} to {event['dst_ip']}:{event['port']} ({event['protocol']}).",
+        f"Classified as {event['attack_type']} with score {event['score']} by `{event['detector']}`.",
+        f"Severity {event['severity']}; first seen {event['ts']}.",
+        *([f"MITRE ATT&CK {m['id']} {m['name']} ({m['tactic']})."] if (m := event.get("mitre")) else []),
+    ]
+
+
+def reset_current_workspace(event: dict | None = None):
+    """Build the investigation workspace. With a detection event, the evidence,
+    confidence, hypothesis and node addresses come from that event instead of the template."""
+    _build_template_workspace()
+    if not event:
+        S().attacker_ip, S().victim_ip, S().case_id = TEMPLATE_ATTACKER, TEMPLATE_VICTIM, TEMPLATE_CASE_ID
+        S().last_evidence = list(TEMPLATE_EVIDENCE)
+        S().case_status = ""
+        return
+    S().attacker_ip, S().victim_ip = event["src_ip"], event["dst_ip"]
+    # Two cases can open within one second, so repeat ids get a suffix.
+    base, previous = f"INV-{datetime.now(timezone.utc):%m%d-%H%M%S}", S().last_case_id
+    if previous == base or previous.startswith(base + "-"):
+        base = f"{base}-{int(previous[len(base) + 1:] or 1) + 1}"
+    S().case_id = S().last_case_id = base
+    S().case_status = "active"
+    S().actions_taken = []
+    S().current_workspace = retarget(S().current_workspace)
+    S().last_evidence = _evidence_from(event)
+    S().current_workspace["evidence"] = S().last_evidence
+    S().current_workspace["status"] = "active"
+    S().current_workspace["confidence"] = round(event["score"] * 100, 1)
+    S().current_workspace["threatType"] = event["attack_type"]
+    # The template is ransomware-themed; every attack-type label in its widgets
+    # must name the detected attack instead.
+    for widget in S().current_workspace.get("layout", []):
+        props = widget.get("props", {})
+        if "attackType" in props:
+            props["attackType"] = event["attack_type"]
+        for edge in props.get("edges", []):
+            edge["attackType"] = event["attack_type"]
+        if widget["component"] == "LiveTrafficChart":
+            where = f"port {event['port']}" if event["port"] else event["protocol"]
+            props["title"] = f"Traffic from {event['src_ip']} ({where})"
+            props["description"] = f"{event['protocol']} traffic from the flagged source"
+        elif widget["component"] == "ThreatTopology":
+            props["title"] = f"{event['attack_type']} blast radius"
+    S().current_workspace["title"] = f"{event['attack_type']} investigation"
+    template = HYPOTHESES.get(event["attack_type"], "{src} triggered a {kind} detection against {dst}.")
+    S().current_workspace["hypothesis"] = template.format(src=S().attacker_ip, dst=S().victim_ip, kind=event["attack_type"])
+    S().hypothesis = S().current_workspace["hypothesis"]
+
+
+def _build_template_workspace():
+    S().current_workspace = {
+        "id": "INV-412",
+        "title": "Ransomware Lateral Movement Case",
+        "threatType": "Ransomware",
+        "confidence": 98.0,
+        "hypothesis": "Compromised external endpoint (45.33.12.99) is pushing SMB lateral movement anomalies to encrypt network files.",
+        "evidence": [
+            "Unusually high bytes transfer (65,535 bytes) on SMB port 445.",
+            "Repeated connections from high-risk external subnet.",
+            "Waiting for a live detection to replace this template evidence."
+        ],
+        "layout": [
+            {
+                "component": "LiveTrafficChart",
+                "id": "traffic-ransomware",
+                "props": {
+                    "title": "Active Traffic Spike (Port 445)",
+                    "description": "SMB traffic from the flagged source"
+                }
+            },
+            {
+                "component": "ThreatTopology",
+                "id": "topology-ransomware",
+                "props": {
+                    "title": "Ransomware Blast Radius",
+                    "nodes": [
+                        {"id": "45.33.12.99", "type": "attacker", "label": "45.33.12.99 (Attacker Node)", "severity": "critical"},
+                        {"id": "192.168.1.10", "type": "victim", "label": "192.168.1.10 (Compromised Host)", "severity": "high"},
+                        {"id": "192.168.1.1", "type": "clean", "label": "Gateway", "severity": "low"}
+                    ],
+                    "edges": [
+                        {"source": "45.33.12.99", "target": "192.168.1.10", "attackType": "Ransomware", "bandwidth": 65535}
+                    ]
+                }
+            },
+            {
+                "component": "MitigationAction",
+                "id": "mitigate-ransomware",
+                "props": {
+                    "title": "Containment Controls",
+                    "description": "Select isolation scope and execute block rules",
+                    "threatIps": ["45.33.12.99"],
+                    "attackType": "Ransomware",
+                    "severity": "critical",
+                    "blockDurationHours": 48,
+                    "scope": "global"
+                }
+            }
+        ]
+    }
+
+
+async def show_case(manager, websocket=None):
+    """Send the case as it is now, never an older copy held across an await."""
+    if not has_case():
+        return
+    message = {"type": "workspace_mount", "workspace": S().current_workspace}
+    if websocket is None:
+        await manager.broadcast(message)
+    else:
+        await manager.send_personal(websocket, message)
+
+
+# ── Saving ───────────────────────────────────────────────────────
+
+_background_tasks: set[asyncio.Task] = set()  # the event loop keeps only weak references
+
+
+def remember(fn, *args, **kwargs) -> Future:
+    """Start a memory write now. Restore and delete wait for writes started this way."""
+    pending = S().pending_saves
+    future = qdrant_memory.submit(fn, *args, **kwargs)
+    pending.add(future)
+    future.add_done_callback(pending.discard)
+    return future
+
+
+async def finish(future: Future):
+    """Wait for a write. Cancelling the wait does not cancel the write."""
+    return await asyncio.shield(asyncio.wrap_future(future))
+
+
+async def finish_pending_saves():
+    for future in list(S().pending_saves):
+        await finish(future)
+
+
+def start_saving_case(status: str, *, strategy: str = "pending", notes: str = "", resolved: bool = False) -> Future:
+    """Snapshot the open case now and write it to Qdrant in a worker thread. The result
+    is False when the write failed."""
+    visitor = S()
+    workspace = copy.deepcopy(visitor.current_workspace)
+    return remember(
+        qdrant_memory.add_investigation,
+        case_id=visitor.case_id, status=status, evidence=list(visitor.last_evidence),
+        hypothesis=workspace.get("hypothesis", ""), strategy=strategy, notes=notes, resolved=resolved,
+        actions_taken=list(visitor.actions_taken), threat_confidence=workspace.get("confidence", 0.0),
+        widgets_open=[w["component"] for w in workspace.get("layout", [])],
+        workspace={**workspace, "attackerIp": visitor.attacker_ip, "victimIp": visitor.victim_ip,
+                   "originalHypothesis": visitor.hypothesis},
+        # Taken here, not when the write lands, so "latest" follows the order of events.
+        timestamp=datetime.now(timezone.utc).isoformat(),
+    )
+
+
+def warn_if_unsaved(manager, future: Future, case_id: str):
+    """Tell the visitor later if a background save fails."""
+    async def watch():
+        if not await finish(future):
+            await manager.broadcast(agent_message(
+                f"⚠️ Case **{case_id}** could not be saved to memory. It stays on screen, but a restart would lose it."))
+    task = asyncio.create_task(watch())
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+async def restore_latest_investigation(manager, websocket) -> bool:
+    """Reopen the most recently saved case exactly as it was stored. Returns False
+    when nothing restorable is saved, so the planner can answer instead."""
+    visitor = S()
+    saved = None
+    if visitor.case_status != "active":
+        await finish_pending_saves()
+        saved = await qdrant_memory.run_async(qdrant_memory.get_latest_investigation)
+    if visitor.case_status == "active":  # already open, or opened while memory was read
+        await manager.send_personal(websocket, agent_message(f"Case **{visitor.case_id}** is already open."))
+        await show_case(manager, websocket)
+        return True
+    try:
+        case = SavedCase.model_validate(saved)
+    except ValidationError:
+        return False  # nothing saved, or a case from before snapshots were stored
+
+    workspace = visitor.current_workspace = case.workspace.model_dump()
+    visitor.last_evidence = case.evidence or visitor.last_evidence
+    visitor.actions_taken = list(case.actions_taken)
+    visitor.case_id = case.case_id
+    visitor.case_status = "false_positive" if case.status == "resolved_false_positive" else case.status
+    workspace["status"] = visitor.case_status
+    visitor.hypothesis = workspace.pop("originalHypothesis", None) or case.workspace.hypothesis
+    # Snapshots saved before the addresses were stored carry them in the topology panel.
+    edges = [edge for w in workspace["layout"] for edge in w["props"].get("edges") or []]
+    visitor.attacker_ip = workspace.pop("attackerIp", None) or (edges[0]["source"] if edges else visitor.attacker_ip)
+    visitor.victim_ip = workspace.pop("victimIp", None) or (edges[0]["target"] if edges else visitor.victim_ip)
+    visitor.proactive_triggered = visitor.case_status == "active"
+    saved_at = case.timestamp[:19].replace("T", " ") or "earlier"
+    await manager.send_personal(websocket, agent_message(
+        f"Restored **{case.case_id}** from Qdrant memory (saved {saved_at} UTC, status **{case.status}**).\n\n"
+        f"**Hypothesis:** {case.hypothesis}\n\n**Last step:** {case.notes}"))
+    await show_case(manager, websocket)
+    return True

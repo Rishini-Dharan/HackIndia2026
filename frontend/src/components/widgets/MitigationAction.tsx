@@ -46,20 +46,16 @@ export default function MitigationAction({ props }: { props: Record<string, unkn
   const [notes, setNotes] = useState('')
   const [status, setStatus] = useState<'idle' | 'executing' | 'done'>('idle')
   const [error, setError] = useState('')
-  const blockedIps = useWebSocketStore(s => s.blockedIps)
-  const actionError = useWebSocketStore(s => s.actionError)
-  const errorBefore = useRef<string | undefined>(undefined)
+  const actionResult = useWebSocketStore(s => s.actionResult)
+  const requestId = useRef('')
 
-  // Report success only once the rule shows up in the containment list.
+  // Only the reply to this widget's own request counts: the address may already be
+  // contained under another rule, or another widget may be waiting too.
   useEffect(() => {
     if (status !== 'executing') return
-    if (Array.from(selectedIps).every(ip => blockedIps.has(ip))) {
-      setStatus('done')
-      return
-    }
-    if (actionError && actionError.id !== errorBefore.current) {
-      setError(actionError.text)
-      setStatus('idle')
+    if (actionResult?.requestId === requestId.current) {
+      setError(actionResult.text)
+      setStatus(actionResult.ok ? 'done' : 'idle')
       return
     }
     const timer = setTimeout(() => {
@@ -67,7 +63,7 @@ export default function MitigationAction({ props }: { props: Record<string, unkn
       setStatus('idle')
     }, 8000)
     return () => clearTimeout(timer)
-  }, [status, blockedIps, actionError, selectedIps])
+  }, [status, actionResult])
 
   const toggleIp = (ip: string) => {
     const next = new Set(selectedIps)
@@ -84,7 +80,7 @@ export default function MitigationAction({ props }: { props: Record<string, unkn
     if (selectedIps.size === 0) return
 
     setError('')
-    errorBefore.current = actionError?.id
+    requestId.current = `contain-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
     setStatus('executing')
 
     sendAction({
@@ -95,8 +91,8 @@ export default function MitigationAction({ props }: { props: Record<string, unkn
       scope,
       notes,
       attackType,
+      requestId: requestId.current,
     })
-
   }
 
   if (status === 'done') {
