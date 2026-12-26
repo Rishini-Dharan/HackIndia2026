@@ -1,13 +1,16 @@
 """WebSocket connections, grouped by visitor."""
 
 import uuid
+from collections.abc import Mapping
+from typing import Any
 
 from fastapi import WebSocket
 
+from models import ChatMessage
 from session import current_session
 
 
-def agent_message(text: str) -> dict:
+def agent_message(text: str) -> ChatMessage:
     return {"type": "chat", "role": "agent", "content": text}
 
 
@@ -33,7 +36,7 @@ class ConnectionManager:
     def connected_client_ids(self) -> set[str]:
         return set(self.owner.values())
 
-    async def send_personal(self, websocket: WebSocket, message: dict) -> None:
+    async def send_personal(self, websocket: WebSocket, message: Mapping[str, Any]) -> None:
         try:
             await websocket.send_json(message)
         except Exception as e:
@@ -44,7 +47,7 @@ class ConnectionManager:
         """A request that did nothing. The id lets the widget that sent it stop waiting."""
         await self.send_personal(websocket, {"type": "action_error", "content": f"⚠️ {text}", "requestId": request_id})
 
-    async def broadcast(self, message: dict) -> None:
+    async def broadcast(self, message: Mapping[str, Any]) -> None:
         """Send to the active session's connections."""
         client_id = current_session().client_id
         disconnected = []

@@ -18,10 +18,11 @@ import random
 import time
 from collections import Counter, deque
 from pathlib import Path
+from typing import TypedDict
 from ipaddress import ip_address, ip_network
 from datetime import datetime, timezone
 from connections import ConnectionManager, agent_message
-from models import ContainmentRule
+from models import BlockedEvent, ClassifiedEvent, ContainmentRule, RawEvent, Scope, Strategy
 from session import current_session
 from settings import settings
 from workspace import reset_current_workspace, show_case, start_saving_case, warn_if_unsaved
@@ -30,7 +31,14 @@ from workspace import reset_current_workspace, show_case, start_saving_case, war
 # ── Realistic Traffic Configuration ──────────────────────────────
 
 # Protocol distributions mirroring real enterprise network patterns
-PROTOCOL_PROFILES = {
+class ProtocolProfile(TypedDict):
+    weight: int
+    ports: list[int]
+    byte_range: tuple[int, int]
+    threat_capable: bool
+
+
+PROTOCOL_PROFILES: dict[str, ProtocolProfile] = {
     "HTTPS": {"weight": 35, "ports": [443, 8443],       "byte_range": (200, 1500),  "threat_capable": False},
     "HTTP":  {"weight": 20, "ports": [80, 8080, 8000],  "byte_range": (500, 4000),  "threat_capable": True},
     "DNS":   {"weight": 20, "ports": [53],               "byte_range": (64, 512),    "threat_capable": True},
@@ -114,7 +122,7 @@ def _replay_pools() -> dict | None:
     return _REPLAY or None
 
 
-def _event_from_flow(row: dict, src_ip: str, dst_ip: str) -> dict:
+def _event_from_flow(row: dict, src_ip: str, dst_ip: str) -> RawEvent:
     proto = row["proto"].upper()
     port = SERVICE_PORTS.get(row["service"], random.randint(1024, 65535) if proto in ("TCP", "UDP") else 0)
     flow = {k: row[k] for k in ("proto", "service", "sbytes", "ct_src_ltm", "ct_src_dport_ltm")}
@@ -130,7 +138,7 @@ def _event_from_flow(row: dict, src_ip: str, dst_ip: str) -> dict:
     }
 
 
-def _generate_baseline_event() -> dict:
+def _generate_baseline_event() -> RawEvent:
     pools = _replay_pools()
     if pools:
         dst = _random_external_ip() if random.random() < 0.7 else _random_internal_ip()
@@ -138,7 +146,15 @@ def _generate_baseline_event() -> dict:
     return _generate_synthetic_baseline_event()
 
 
-def _generate_synthetic_baseline_event() -> dict:
+class SyntheticEvent(RawEvent):
+    """Carries the generator's own labels. The detector ignores them and scores the event itself."""
+    severity: str
+    is_threat: bool
+    attack_type: str | None
+    score: float
+
+
+def _generate_synthetic_baseline_event() -> SyntheticEvent:
     """Generate a single synthetic baseline telemetry event (used when no replay file)."""
     proto_name = random.choices(_PROTO_NAMES, weights=_PROTO_WEIGHTS, k=1)[0]
     profile = PROTOCOL_PROFILES[proto_name]
@@ -179,7 +195,7 @@ def _generate_synthetic_baseline_event() -> dict:
 SIM_ATTACKERS = ["45.33.12.99"] + [f"45.33.12.{n}" for n in range(100, 140)]
 
 
-def _generate_attack_event() -> dict:
+def _generate_attack_event() -> RawEvent:
     """One attack event from the current simulated attacker. Containment is applied in
     process_event, the same way as for any other source."""
     src_ip = current_session().sim_attacker
@@ -218,7 +234,7 @@ def set_attack_mode(active: bool) -> None:
 RATE_LIMIT_PASS = settings.rate_limit_pass
 
 
-def block_ips(ips: list[str], strategy: str = "block", hours: float = 24, scope: str = "global") -> None:
+def block_ips(ips: list[str], strategy: Strategy = "block", hours: float = 24, scope: Scope = "global") -> None:
     """Contain sources until the rule expires."""
     visitor = current_session()
     now = time.time()
@@ -266,7 +282,7 @@ async def announce_expired_rules(manager: ConnectionManager) -> None:
             f"⏱️ The containment rule for **{', '.join(expired)}** expired. Its traffic is analyzed again."))
 
 
-def _is_contained(event: dict) -> bool:
+def _is_contained(event: RawEvent) -> bool:
     """Whether a containment rule drops this event."""
     visitor = current_session()
     ip = event["src_ip"]
@@ -381,7 +397,7 @@ def build_incidents() -> list[dict]:
     expire_containment()
     visitor = current_session()
     cutoff = time.time() - TOPOLOGY_WINDOW_SECONDS
-    by_src: dict[str, list] = {}
+    by_src: dict[str, list[ClassifiedEvent]] = {}
     for t, event in visitor.recent_events:
         if t >= cutoff and event["is_threat"]:
             by_src.setdefault(event["src_ip"], []).append(event)
@@ -412,7 +428,7 @@ def _record_detection(src: str, now: float) -> int:
     return len(recent)
 
 
-async def open_case(manager: ConnectionManager, event: dict) -> None:
+async def open_case(manager: ConnectionManager, event: ClassifiedEvent) -> None:
     """Open an investigation for this detection and show it to the visitor."""
     visitor = current_session()
     reset_current_workspace(event)
@@ -444,7 +460,7 @@ async def open_next_pending_case(manager: ConnectionManager) -> bool:
     return False
 
 
-async def process_event(manager: ConnectionManager, raw_event: dict) -> dict:
+async def process_event(manager: ConnectionManager, raw_event: RawEvent) -> ClassifiedEvent | BlockedEvent:
     """Classify one telemetry event, broadcast it, and open an investigation once a
     source passes the alert rule. Used by both the built-in simulator and the
     POST /ingest endpoint fed by the Java ingestion service."""
@@ -456,7 +472,7 @@ async def process_event(manager: ConnectionManager, raw_event: dict) -> dict:
         expire_containment()
         await announce_expired_rules(manager)
         if _is_contained(raw_event):
-            return {"blocked": True, **raw_event}
+            return {**raw_event, "blocked": True}
     event = visitor.detector.classify(raw_event)
     visitor.recent_events.append((now, event))
     await manager.broadcast({"type": "telemetry", "data": event})

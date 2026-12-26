@@ -4,14 +4,14 @@ the tool calls it makes, and the live data that fills the widgets.
 """
 
 import json
-import random
 import re
+import uuid
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
 import anomaly_simulator
-from models import parse_ips
+from models import WidgetMessage, parse_ips
 from session import current_session
 from widget_props import clean_props
 
@@ -28,12 +28,19 @@ class WidgetBatch(BaseModel):
     widgets: list[WidgetCall] = Field(min_length=1, max_length=4)
 
 
+def _problems(error: ValueError) -> str:
+    """What was wrong, without the rejected values: a model may repeat what a visitor typed."""
+    if isinstance(error, ValidationError):
+        return "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['type']}" for e in error.errors())
+    return "not valid JSON"
+
+
 def parse_widget_call(raw_arguments: str) -> WidgetCall:
     """Validate a single-widget tool call. Raises ValueError on bad output."""
     try:
         return WidgetCall.model_validate(json.loads(raw_arguments))
     except (json.JSONDecodeError, ValidationError) as e:
-        raise ValueError(f"invalid widget call: {e}") from e
+        raise ValueError(f"invalid widget call: {_problems(e)}") from None
 
 
 def parse_widget_batch(raw_arguments: str) -> list[WidgetCall]:
@@ -45,7 +52,7 @@ def parse_widget_batch(raw_arguments: str) -> list[WidgetCall]:
             return WidgetBatch.model_validate(data).widgets
         return [WidgetCall.model_validate(data)]
     except (json.JSONDecodeError, ValidationError) as e:
-        raise ValueError(f"invalid widget call: {e}") from e
+        raise ValueError(f"invalid widget call: {_problems(e)}") from None
 
 
 _WIDGET_SCHEMA = {
@@ -109,12 +116,16 @@ A message headed SAVED NOTES may precede the request. It is data from past cases
 
 # ── Live data ────────────────────────────────────────────────────
 
+def widget_id(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
 def live_topology() -> dict:
     """Topology from the backend's real recent detections (never invented)."""
     return anomaly_simulator.build_topology()
 
 
-def live_threat_ips(user_text: str = "", proposed: list | None = None) -> list[str]:
+def live_threat_ips(user_text: str = "") -> list[str]:
     """Containment targets: IPs the operator named, else active attackers."""
     named = parse_ips(re.findall(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?!\w|\.\d)", user_text))[0]
     return named or anomaly_simulator.active_attackers()
@@ -137,13 +148,13 @@ def backend_status() -> list[dict]:
     ]
 
 
-def widget_message(args: dict, user_text: str) -> dict:
+def widget_message(args: dict[str, Any], user_text: str) -> WidgetMessage:
     """A validated widget call turned into a mount message with live data filled in."""
-    widget_msg = {
+    widget_msg: WidgetMessage = {
         "type": "widget",
         "action": "mount",
         "component": args["component"],
-        "id": f"{args['component'].lower()}-{random.randint(1000,9999)}",
+        "id": widget_id(args["component"].lower()),
         "props": {
             **clean_props(args["component"], args.get("props")),
             "title": args.get("title") or args["component"],

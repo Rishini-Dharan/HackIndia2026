@@ -2,19 +2,21 @@
 
 import uuid
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import WebSocket
 
 from connections import ConnectionManager, agent_message
+from models import ClassifiedEvent, WidgetSpec
 from session import current_session
 from workspace import has_case, show_case
 
 
-def widget(component: str, widget_id: str, **props) -> dict:
+def widget(component: str, widget_id: str, **props: Any) -> WidgetSpec:
     return {"component": component, "id": widget_id, "props": props}
 
 
-async def show_panel(manager: ConnectionManager, websocket: WebSocket, panel: dict, text: str) -> None:
+async def show_panel(manager: ConnectionManager, websocket: WebSocket, panel: WidgetSpec, text: str) -> None:
     """Add a panel to the open case, or post it in the chat when no case is open."""
     if has_case():
         layout = current_session().current_workspace.setdefault("layout", [])
@@ -27,7 +29,7 @@ async def show_panel(manager: ConnectionManager, websocket: WebSocket, panel: di
                                                 "id": f"{panel['id']}-{uuid.uuid4().hex[:6]}"})
 
 
-def comparison_panel() -> dict:
+def comparison_panel() -> WidgetSpec:
     """Flagged source against everything else in the recent telemetry window."""
     visitor = current_session()
     events = [event for _, event in visitor.recent_events]
@@ -35,7 +37,7 @@ def comparison_panel() -> dict:
     flagged_ids = {id(event) for event in flagged}
     others = [event for event in events if id(event) not in flagged_ids]
 
-    def average(group: list[dict]) -> str:
+    def average(group: list[ClassifiedEvent]) -> str:
         return f"{sum(e['bytes'] for e in group) / len(group):,.0f} B/event" if group else "no events"
 
     who = visitor.attacker_ip if has_case() else "Flagged traffic"
@@ -56,7 +58,7 @@ def comparison_panel() -> dict:
 STATUS_TEXT = {"active": "Active, not contained", "neutralized": "Contained", "false_positive": "Closed as a false positive"}
 
 
-def report_panel() -> dict:
+def report_panel() -> WidgetSpec:
     """Incident report from what this session actually detected and did."""
     visitor = current_session()
     actions = visitor.actions_taken or ["No containment action has been taken."]
@@ -90,7 +92,7 @@ def report_panel() -> dict:
                    layoutType="document", blocks=blocks)
 
 
-def source_panel(ip: str) -> dict:
+def source_panel(ip: str) -> WidgetSpec:
     events = [event for _, event in current_session().recent_events if ip in (event["src_ip"], event["dst_ip"])]
     rows = [{"ts": event["ts"][11:19], "src": event["src_ip"], "dst": f"{event['dst_ip']}:{event['port']}", "bytes": f"{event['bytes']:,}",
              "verdict": f"{event['attack_type']} ({event['score']})" if event["is_threat"] else "normal"}

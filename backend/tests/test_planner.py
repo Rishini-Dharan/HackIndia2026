@@ -190,7 +190,8 @@ def test_spent_primary_model_falls_back_to_second_model(monkeypatch):
     llm_budget._token_budgets.clear()
 
 
-def test_empty_ollama_answer_falls_back_to_the_scripted_planner(monkeypatch):
+@pytest.mark.parametrize("reply", ["", "  \n", None])
+def test_empty_ollama_answer_falls_back_to_the_scripted_planner(monkeypatch, capsys, reply):
     import httpx
 
     class EmptyOllama:
@@ -198,13 +199,14 @@ def test_empty_ollama_answer_falls_back_to_the_scripted_planner(monkeypatch):
         async def __aenter__(self): return self
         async def __aexit__(self, *_): pass
         async def post(self, url, **_):
-            return httpx.Response(200, json={"message": {"content": ""}}, request=httpx.Request("POST", url))
+            return httpx.Response(200, json={"message": {"content": reply}}, request=httpx.Request("POST", url))
 
     monkeypatch.setattr(llm, "LLM_PROVIDER", "ollama")
     monkeypatch.setattr(llm.httpx, "AsyncClient", EmptyOllama)
     llm_budget._llm_call_times.clear()
     assert asyncio.run(llm.plan_investigation("show live traffic"))[1]["component"] == "LiveTrafficChart"
-    assert llm.LAST_MODE["mode"] == "scripted"
+    assert llm.LAST_MODE["mode"] == "scripted" and "EmptyAnswer" in llm.LAST_MODE["reason"]
+    assert "empty answer" in capsys.readouterr().out
 
 
 def test_error_names_the_model_that_failed(monkeypatch):
@@ -222,3 +224,72 @@ def test_error_names_the_model_that_failed(monkeypatch):
     llm_budget._token_budgets.clear()
     asyncio.run(llm.plan_investigation("hello"))
     assert "(model fallback-model)" in llm.LAST_MODE["reason"]
+
+
+def test_failed_ollama_call_is_recorded_with_its_reason(monkeypatch, capsys):
+    import httpx
+
+    class NoOllama:
+        def __init__(self, **_): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def post(self, url, **_): raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(llm, "LLM_PROVIDER", "ollama")
+    monkeypatch.setattr(llm.httpx, "AsyncClient", NoOllama)
+    llm_budget._llm_call_times.clear()
+    asyncio.run(llm.plan_investigation("hello"))
+    assert "ConnectError" in llm.LAST_MODE["reason"]
+    assert f"[LLM] ollama {llm.OLLAMA_MODEL}" in capsys.readouterr().out
+
+
+def test_simultaneous_calls_share_the_token_budget(monkeypatch):
+    import time as _time
+    used = []
+
+    async def slow_groq(text, model=None):
+        used.append(model)
+        await asyncio.sleep(0.02)
+        return [{"type": "chat", "role": "agent", "content": "ok"}]
+
+    monkeypatch.setattr(llm, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(llm, "GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(llm, "GROQ_FALLBACK_MODEL", "")
+    monkeypatch.setattr(llm, "_groq_route", slow_groq)
+    llm_budget._llm_call_times.clear()
+    llm_budget._token_budgets.clear()
+    budget = llm_budget.budget_for(llm.GROQ_MODEL)
+    budget.update(remaining=2 * llm_budget.MIN_TOKENS_FOR_CALL, reset_at=_time.time() + 60)
+
+    async def ten_at_once():
+        await asyncio.gather(*(llm.plan_investigation("hello") for _ in range(10)))
+    asyncio.run(ten_at_once())
+    assert len(used) == 2 and budget["in_flight"] == 0
+
+    async def failing(text, model=None):
+        raise RuntimeError
+    monkeypatch.setattr(llm, "_groq_route", failing)
+    asyncio.run(llm.plan_investigation("hello"))
+    assert budget["in_flight"] == 0, "a failed call must give its room back"
+    llm_budget._token_budgets.clear()
+
+
+def test_a_new_window_starts_from_the_reported_limit():
+    llm_budget._token_budgets.clear()
+    llm_budget.record_rate_limit_headers({"x-ratelimit-limit-tokens": "8000", "x-ratelimit-remaining-tokens": "0",
+                                          "x-ratelimit-reset-tokens": "5s"}, "m", now=100.0)
+    assert not llm_budget.tokens_available("m", now=101.0)
+    with llm_budget.reserved_tokens("m"):
+        assert llm_budget.tokens_available("m", now=106.0)
+        with llm_budget.reserved_tokens("m"):
+            assert not llm_budget.tokens_available("m", now=106.0)  # 8,000 holds two full calls, not three
+    llm_budget._token_budgets.clear()
+
+
+@pytest.mark.parametrize("arguments", [
+    '{"widgets": [{"component": "my password is hunter2", "title": "t"}]}', '{"component": "hunter2"}', '{"hunter2'])
+def test_rejected_tool_calls_do_not_repeat_what_was_typed(arguments):
+    for parse in (planner_tools.parse_widget_batch, planner_tools.parse_widget_call):
+        with pytest.raises(ValueError) as rejected:
+            parse(arguments)
+        assert "hunter2" not in str(rejected.value) and rejected.value.__cause__ is None

@@ -226,7 +226,7 @@ def test_topology_uses_only_real_detections():
     assert attackers == ["198.51.100.90"]
     assert all(e["source"] == "198.51.100.90" and e["attackType"] == "PortScan" for e in topo["edges"])
     assert planner_tools.live_threat_ips("block them") == ["198.51.100.90"]
-    assert planner_tools.live_threat_ips("block 203.0.113.5", ["203.0.113.5", "1.2.3.4"]) == ["203.0.113.5"]
+    assert planner_tools.live_threat_ips("block 203.0.113.5") == ["203.0.113.5"]
 
     current_session().blocked_ips.add("198.51.100.90")
     assert not [n for n in sim.build_topology()["nodes"] if n["type"] == "attacker"]

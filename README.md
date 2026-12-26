@@ -20,7 +20,7 @@ A Java service parses packet telemetry and streams it to a FastAPI hub. A detect
 | Planner | Real LLM (Groq `openai/gpt-oss-120b` or OpenAI) when a key is set. Without one, a scripted keyword planner answers. The sidebar always shows which one answered, and a failed LLM call never falls back silently. |
 | Memory | Qdrant Cloud on the live demo, so saved cases survive deploys and restarts (checked: a case saved before a full redeploy was restored after it). Locally, an on-disk store (`backend/.qdrant`) is used when `QDRANT_URL` isn't set; `/health` reports which (`memory_store`). Every opened and contained case is saved as a full workspace snapshot; asking the agent to *continue* or *resume* reopens the latest one. Embeddings come from Gemini, or from a deterministic hash when no key is set (the live demo uses the hash). |
 | Hosted demo | **Real backend.** The Pages site connects to the FastAPI backend on Render, and the agent answers with `openai/gpt-oss-120b` on Groq. Telemetry is **real UNSW-NB15 traffic**: 5,000 flows sampled from the dataset's held-out testing set (3,000 normal, 2,000 across five attack families), replayed with their sensor-computed features. Only the IP addresses are assigned at replay time, since the public CSV omits them. *Simulate Attack* replays the attack flows from one source. If the backend is unreachable, the page falls back to a browser sandbox and the sidebar says so. The free Render instance sleeps when idle, so the first load can take up to a minute. |
-| Visitors | Each browser gets a private session (client id in localStorage): its own simulated attack, workspace, blocklist, detector window and saved cases. One visitor's actions, including *clear memory*, never reach another. Chat is rate-limited per visitor (10 messages a minute), per network address when the host reports it (40 a minute), and across visitors by Groq's own token budget: the backend reads the remaining-tokens header on every response and stops calling the LLM when the next call wouldn't fit, so the scripted planner answers (and the sidebar says so) before Groq ever returns a 429, so one visitor can't exhaust the shared Groq quota. Real telemetry from the Java ingester feeds every session. |
+| Visitors | Each browser gets a private session (client id in localStorage): its own simulated attack, workspace, blocklist, detector window and saved cases. One visitor's actions, including *clear memory*, never reach another. Chat is rate-limited per visitor (10 messages a minute), per network address when the host reports it (40 a minute), and across visitors by Groq's own token budget: the backend reads the remaining-tokens header on every response counts the calls still running, and stops calling the LLM when the next one is unlikely to fit. The scripted planner then answers, and the sidebar says so. It does the same if Groq returns a 429 anyway. Real telemetry from the Java ingester feeds every session. |
 
 ## Numbers
 
@@ -66,7 +66,7 @@ Two planner changes came after the older scores: saved notes moved out of the sy
 
 A *malformed tool call* means the model wrote invalid JSON (a `//` comment inside the arguments) and Groq rejected it. That happens about once per run on either model and either prompt. Live, the planner tries 120b, then 20b, then the scripted planner, so one model's bad call rarely reaches a visitor.
 
-**Capacity.** Groq's free tier meters each model separately at 8,000 tokens a minute. The shorter system prompt cut a call's fixed cost from 1,160 to 831 tokens. The backend calls a model only when a full answer fits in what's left of its budget (`MIN_TOKENS_FOR_CALL`, by default the answer cap plus 1,000 tokens for the prompt). In the 2026-12-26 eval, Groq counted 841 to 1,619 prompt tokens per call, and the largest call used 2,541 in total, which is under the 3,048 default. Memory context is now capped at three short snippets, and raw chat history is left out. Falling back to `gpt-oss-20b` adds a second budget, so the demo gives roughly twice as many LLM answers per minute before the scripted planner takes over.
+**Capacity.** Groq's free tier meters each model separately at 8,000 tokens a minute. The shorter system prompt cut a call's fixed cost from 1,160 to 831 tokens. The backend calls a model only when at least `MIN_TOKENS_FOR_CALL` tokens are left for each running call and the new one (by default the answer cap plus 1,000 tokens for the prompt). In the 2026-12-26 eval, Groq counted 841 to 1,619 prompt tokens per call, and the largest call used 2,541 in total, which is under the 3,048 default. The longest prompt with a maximum-length answer would need 3,667, so that case can still run over. Memory context is now capped at three short snippets, and raw chat history is left out. Falling back to `gpt-oss-20b` adds a second budget, so the demo gives roughly twice as many LLM answers per minute before the scripted planner takes over.
 
 The jump from 16 to 20 came from changing the tool, not the prompt: the planner now returns every widget in one `render_security_widgets` call. With one widget per call, the model made one call and dropped the second view of a two-part request. Free Groq tiers cap tokens per minute, so run the eval with `--delay 10`; a run is marked invalid if any case fell back to the scripted planner.
 
@@ -115,13 +115,13 @@ Limits have working defaults in `backend/settings.py`; override one with `QG_<NA
 ## Tests and reproducing the numbers
 
 ```bash
-cd backend && pytest -q                               # detector, planner validation and fallback, /ingest → WebSocket
+cd backend && pip install -r requirements-dev.txt && pytest -q && mypy  # detector, planner validation and fallback, /ingest → WebSocket
 python ml/train.py --train KDDTrain+.txt --test KDDTest+.txt   # NSL-KDD: https://www.unb.ca/cic/datasets/nsl.html
 python eval/run_eval.py                               # planner eval
 cd telemetry-ingestion && java TelemetryIngestion --bench 2000000
 ```
 
-CI runs the backend tests, compiles and smoke-tests the Java parser, checks the sandbox's false-positive rules against the backend's, and builds the frontend on every push.
+CI runs the backend tests and type checks, compiles and smoke-tests the Java parser, checks the sandbox's false-positive rules against the backend's, and builds the frontend on every push.
 
 ## Deploying the backend
 

@@ -3,7 +3,7 @@
 FastAPI backend (`backend/`), React and Zustand frontend (`frontend/`), Java telemetry ingester (`telemetry-ingestion/`). Merging to `main` deploys both the Render backend and the Pages site.
 
 ## Commands
-- Backend tests: `cd backend && pytest -q` (no keys or network needed)
+- Backend: `cd backend && pip install -r requirements-dev.txt`, then `pytest -q` (no keys or network needed) and `mypy`
 - Frontend: `cd frontend && npm ci && npm run build` (type-checks too), `npm test` (verdict phrases)
 - Planner eval: `cd backend && python eval/run_eval.py --delay 10` (uses the real LLM when a key is set)
 
@@ -13,7 +13,7 @@ FastAPI backend (`backend/`), React and Zustand frontend (`frontend/`), Java tel
 - Rate limits: `session.allow_chat`, `session.allow_action`.
 - Memory: `workspace.remember` for writes that matter, `workspace.remember_history` for chat history (dropped under load), `qdrant_memory.run_async` to read. All stay off the event loop.
 - Sending: `ConnectionManager`. Use `send_error` for a request that did nothing, and pass its `requestId`.
-- Typed shapes and IP parsing: `backend/models.py`.
+- Typed shapes (events, widgets, messages) and IP parsing: `backend/models.py`.
 - Planner: `llm_orchestrator.py` (providers), `planner_tools.py` (prompt, tool schema, live data), `scripted_planner.py` (keyword answers), `llm_budget.py` (rate limits).
 - Planner calls: record them with `llm_trace.record_call`, without visitor text.
 
@@ -23,6 +23,6 @@ FastAPI backend (`backend/`), React and Zustand frontend (`frontend/`), Java tel
 - Say something was saved, blocked or deleted only after checking that it was.
 - Chat commands that change a case match the whole request, not a keyword. Unclear false-positive wording gets a button. The rules exist twice, in `backend/verdicts.py` and `frontend/src/store/verdict.ts`; add phrases to `backend/tests/verdict_phrases.json`, which tests both.
 - `case_status == "active"` is the only record that a case is open. Don't add another flag.
-- Never put a key in a URL or print an exception that may contain one. Log the error type.
+- Never put a key in a URL or print an exception that may contain one. Log the error type. The same goes for rejected model output, which can repeat what a visitor typed.
 - Text typed by visitors, including saved memories, never goes into the system prompt.
 - Model-written widget props go through `widget_props.clean_props`.

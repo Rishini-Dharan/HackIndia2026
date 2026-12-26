@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from ml_detector import MLAnomalyDetector
-from models import ContainmentRule
+from models import ClassifiedEvent, ContainmentRule
 from settings import settings
 
 DEFAULT_CLIENT_ID = "_default"
@@ -41,7 +41,7 @@ class Session:
     is_attack_active: bool = False
     blocked_ips: set = field(default_factory=set)
     mitigation_time: float | None = None
-    recent_events: deque = field(default_factory=lambda: deque(maxlen=1000))
+    recent_events: deque[tuple[float, ClassifiedEvent]] = field(default_factory=lambda: deque(maxlen=1000))
     detector: MLAnomalyDetector = field(default_factory=MLAnomalyDetector)
     last_seen: float = field(default_factory=time.time)
     chat_times: deque = field(default_factory=deque)
@@ -56,7 +56,7 @@ class Session:
     hypothesis: str = ""  # as first detected, kept for reports
     case_status: str = ""  # "", active, neutralized or false_positive
     actions_taken: list = field(default_factory=list)
-    pending_cases: dict = field(default_factory=dict)  # src ip -> (time, event), seen while another case is open
+    pending_cases: dict[str, tuple[float, ClassifiedEvent]] = field(default_factory=dict)  # src ip -> (time, event), seen while another case is open
     dismissed: dict = field(default_factory=dict)  # src ip -> time the operator dismissed it
     acknowledged: set = field(default_factory=set)  # incident ids
     pending_saves: set = field(default_factory=set)  # memory writes still running

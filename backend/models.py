@@ -1,7 +1,8 @@
-"""Typed shapes for containment rules, saved cases and planner replies."""
+"""Typed shapes for telemetry, containment rules, saved cases and planner messages."""
 
+from collections.abc import Sequence
 from ipaddress import ip_address
-from typing import Annotated, Any, Literal, Union
+from typing import Annotated, Any, Literal, NotRequired, TypedDict, Union
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 
@@ -14,7 +15,8 @@ MAX_CONTAINMENT_HOURS = 72
 
 def parse_ips(raw: Any) -> tuple[list[str], list[str]]:
     """Split a client-supplied value into valid addresses and rejected entries."""
-    valid, invalid = [], []
+    valid: list[str] = []
+    invalid: list[str] = []
     for item in raw if isinstance(raw, list) else [raw]:
         try:
             if not isinstance(item, str):
@@ -30,6 +32,75 @@ def request_id_of(message: Any) -> str | None:
     payload = message.get("payload") if isinstance(message, dict) else None
     request_id = payload.get("requestId") if isinstance(payload, dict) else None
     return request_id[:64] if isinstance(request_id, str) else None
+
+
+# ── Telemetry ────────────────────────────────────────────────────
+
+class RawEvent(TypedDict):
+    """One telemetry event as received, before the detector has seen it."""
+    src_ip: str
+    dst_ip: str
+    port: int
+    bytes: int
+    protocol: NotRequired[str]
+    ts: NotRequired[str | None]
+    flags: NotRequired[str | None]
+    flow: NotRequired[dict[str, str]]  # sensor-computed features, replayed flows only
+    dataset_label: NotRequired[str]
+
+
+class BlockedEvent(RawEvent):
+    blocked: bool
+
+
+class MitreTechnique(TypedDict):
+    id: str
+    name: str
+    tactic: str
+
+
+class ClassifiedEvent(TypedDict):
+    """An event with the detector's verdict. The UI receives this shape."""
+    ts: str
+    src_ip: str
+    dst_ip: str
+    protocol: str
+    port: int
+    bytes: int
+    severity: str
+    is_threat: bool
+    attack_type: str | None  # set whenever is_threat is true
+    score: float
+    detector: str
+    mitre: MitreTechnique | None
+
+
+# ── Messages the backend builds ──────────────────────────────────
+# What a model or a client sends is validated by the pydantic models below instead.
+
+class WidgetSpec(TypedDict):
+    component: str
+    id: str
+    props: dict[str, Any]
+
+
+class ChatMessage(TypedDict):
+    type: Literal["chat"]
+    role: Literal["agent"]
+    content: str
+
+
+class WidgetMessage(WidgetSpec):
+    type: Literal["widget"]
+    action: Literal["mount"]
+
+
+class WorkspaceMessage(TypedDict):
+    type: Literal["workspace_mount"]
+    workspace: dict[str, Any]
+
+
+PlannerMessage = ChatMessage | WidgetMessage | WorkspaceMessage
 
 
 # ── Containment ──────────────────────────────────────────────────
@@ -79,7 +150,7 @@ class ContainmentRequest(BaseModel):
         """Raises ValueError with a reason that can be shown to the operator."""
         fields = {name: payload[name] for name in cls.model_fields if name in payload}
         try:
-            return cls(**{"ips": None, **fields})
+            return cls.model_validate({"ips": None, **fields})
         except ValidationError as e:
             error = e.errors()[0]
             if error["loc"][0] == "ips":
@@ -144,9 +215,10 @@ PlannerReply = Annotated[Union[ChatReply, WidgetReply, WorkspaceReply], Field(di
 _planner_reply = TypeAdapter(PlannerReply)
 
 
-def parse_replies(messages: list) -> list[ChatReply | WidgetReply | WorkspaceReply]:
+def parse_replies(messages: Sequence[Any]) -> list[ChatReply | WidgetReply | WorkspaceReply]:
     """The valid replies. A malformed one is dropped, and the visitor is told."""
-    replies, malformed = [], 0
+    replies: list[ChatReply | WidgetReply | WorkspaceReply] = []
+    malformed = 0
     for message in messages:
         try:
             replies.append(_planner_reply.validate_python(message))

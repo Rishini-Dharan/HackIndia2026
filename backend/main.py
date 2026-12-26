@@ -22,14 +22,14 @@ import hmac
 from ipaddress import ip_address
 from datetime import datetime, timezone
 import time
-from typing import Any
+from typing import Any, cast
 
 from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from fastapi.middleware.cors import CORSMiddleware
 
 from log_privacy import hide_query_strings
-from models import request_id_of
+from models import RawEvent, request_id_of
 from ws_handler import ConnectionManager, handle_ws_message, session_state
 import anomaly_simulator as sim
 import session
@@ -130,7 +130,7 @@ class IngestEvent(BaseModel):
         if not value:
             return None
         if value.isascii() and value.isdigit():
-            seconds = int(value)
+            seconds: float = int(value)
             if seconds > 100_000_000_000:
                 seconds /= 1000
             try:
@@ -148,12 +148,13 @@ class IngestBatch(BaseModel):
 MAX_REPORTED_ERRORS = 5
 
 
-def _validate_events(raw_events: list) -> tuple[list[dict], list[dict]]:
+def _validate_events(raw_events: list[Any]) -> tuple[list[RawEvent], list[dict[str, Any]]]:
     """Valid events, and the reason each other one was rejected."""
-    valid, rejected = [], []
+    valid: list[RawEvent] = []
+    rejected: list[dict[str, Any]] = []
     for index, raw in enumerate(raw_events):
         try:
-            valid.append(IngestEvent.model_validate(raw).model_dump())
+            valid.append(cast(RawEvent, IngestEvent.model_validate(raw).model_dump()))
         except ValidationError as e:
             first = e.errors()[0]
             rejected.append({"index": index, "field": ".".join(map(str, first["loc"])), "reason": first["msg"]})
@@ -182,7 +183,7 @@ async def ingest(batch: IngestBatch, x_ingest_token: str | None = Header(default
         with session.use_session(session.get_or_create(client_id)):
             found = 0
             for raw in events:
-                result = await sim.process_event(manager, dict(raw))
+                result = await sim.process_event(manager, raw.copy())
                 found += bool(result.get("is_threat"))
         if client_id == session.DEFAULT_CLIENT_ID:
             threats = found

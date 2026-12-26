@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 import qdrant_memory
 from connections import ConnectionManager, agent_message
-from models import SavedCase
+from models import ClassifiedEvent, SavedCase
 from session import current_session
 
 T = TypeVar("T")
@@ -63,7 +63,7 @@ def has_case() -> bool:
     return bool(current_session().case_status)
 
 
-def _evidence_from(event: dict) -> list[str]:
+def _evidence_from(event: ClassifiedEvent) -> list[str]:
     return [
         f"{event['bytes']:,} bytes from {event['src_ip']} to {event['dst_ip']}:{event['port']} ({event['protocol']}).",
         f"Classified as {event['attack_type']} with score {event['score']} by `{event['detector']}`.",
@@ -72,7 +72,7 @@ def _evidence_from(event: dict) -> list[str]:
     ]
 
 
-def reset_current_workspace(event: dict | None = None) -> None:
+def reset_current_workspace(event: ClassifiedEvent | None = None) -> None:
     """Build the investigation workspace. With a detection event, the evidence,
     confidence, hypothesis and node addresses come from that event instead of the template."""
     visitor = current_session()
@@ -111,7 +111,7 @@ def reset_current_workspace(event: dict | None = None) -> None:
         elif widget["component"] == "ThreatTopology":
             props["title"] = f"{event['attack_type']} blast radius"
     workspace["title"] = f"{event['attack_type']} investigation"
-    template = HYPOTHESES.get(event["attack_type"], "{src} triggered a {kind} detection against {dst}.")
+    template = HYPOTHESES.get(event["attack_type"] or "", "{src} triggered a {kind} detection against {dst}.")
     workspace["hypothesis"] = template.format(src=visitor.attacker_ip, dst=visitor.victim_ip, kind=event["attack_type"])
     visitor.hypothesis = workspace["hypothesis"]
 
@@ -185,7 +185,7 @@ async def show_case(manager: ConnectionManager, websocket: WebSocket | None = No
 _background_tasks: set[asyncio.Task] = set()  # the event loop keeps only weak references
 
 
-def remember(fn: Callable[..., T], *args, **kwargs) -> Future[T]:
+def remember(fn: Callable[..., T], *args: Any, **kwargs: Any) -> Future[T]:
     """Start a memory write now. Restore and delete wait for writes started this way."""
     pending = current_session().pending_saves
     future = qdrant_memory.submit(fn, *args, **kwargs)
@@ -194,7 +194,7 @@ def remember(fn: Callable[..., T], *args, **kwargs) -> Future[T]:
     return future
 
 
-def remember_history(**memory) -> None:
+def remember_history(**memory: Any) -> None:
     """Chat and widget history. Dropped when the store can't keep up, so it never delays cases."""
     pending = current_session().pending_history
     future = qdrant_memory.submit_low_priority(qdrant_memory.add_memory, **memory)

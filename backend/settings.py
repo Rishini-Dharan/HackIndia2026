@@ -49,14 +49,20 @@ class Settings(BaseModel):
     # Memory
     qdrant_timeout_seconds: int = Field(default=5, ge=1)
     embedding_timeout_seconds: float = Field(default=8, gt=0)
+    # A different embedding model must return vectors of the size set in qdrant_memory.py.
+    gemini_embedding_model: str = "gemini-embedding-2"
+    gemini_api_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    openai_embedding_model: str = "text-embedding-3-small"
     memory_workers: int = Field(default=16, ge=1)
     history_workers: int = Field(default=4, ge=1)
     max_queued_history: int = Field(default=200, ge=1)  # chat history writes beyond this are dropped
+    openai_api_url: str = "https://api.openai.com/v1"  # embeddings and planner
 
     # Planner calls. Reasoning models spend part of the output cap on reasoning.
     llm_max_output_tokens: int = Field(default=2048, ge=64)
     llm_timeout_seconds: float = Field(default=30, gt=0)
-    min_tokens_for_call: int | None = Field(default=None, ge=0)  # None: see llm_budget.py
+    min_tokens_for_call: int | None = Field(default=None, ge=0)  # None: output cap plus the prompt estimate
+    llm_prompt_tokens_estimate: int = Field(default=1000, ge=0)
     global_llm_calls_per_minute: int = Field(default=30, ge=0)
 
     # Optional tracing (see llm_trace.py)
@@ -68,7 +74,7 @@ class Settings(BaseModel):
     @classmethod
     def from_env(cls) -> "Settings":
         names = {field: ENV_NAMES.get(field, f"QG_{field.upper()}") for field in cls.model_fields}
-        return cls(**{field: os.environ[name] for field, name in names.items() if os.getenv(name)})
+        return cls.model_validate({field: os.environ[name] for field, name in names.items() if os.getenv(name)})
 
 
 settings = Settings.from_env()

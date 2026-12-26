@@ -15,11 +15,11 @@ import hashlib
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import nullcontext
-from typing import Callable, TypeVar
+from typing import Any, Callable, TypeVar
 import numpy as np
 import httpx
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, FieldCondition, Filter, MatchValue, PointStruct, VectorParams
+from qdrant_client.models import Condition, Distance, FieldCondition, Filter, MatchValue, PointStruct, VectorParams
 
 from settings import settings
 
@@ -37,10 +37,10 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 
 # Determine embedding dimensions
 if GEMINI_API_KEY:
-    print("[QDRANT] Gemini API Key detected. Using Gemini gemini-embedding-2 (3072 dimensions).")
+    print(f"[QDRANT] Gemini API Key detected. Using Gemini {settings.gemini_embedding_model} (3072 dimensions).")
     EMBEDDING_DIM = 3072
 elif OPENAI_API_KEY:
-    print("[QDRANT] OpenAI API Key detected. Using OpenAI text-embedding-3-small (1536 dimensions).")
+    print(f"[QDRANT] OpenAI API Key detected. Using OpenAI {settings.openai_embedding_model} (1536 dimensions).")
     EMBEDDING_DIM = 1536
 else:
     print("[QDRANT] No embedding key found. Using deterministic local hashing (384 dimensions).")
@@ -51,7 +51,7 @@ else:
 COLLECTION_NAME = f"qguardian_memory_{EMBEDDING_DIM}"
 
 # Setup Qdrant Client with fallback
-qdrant_client = None
+_remote_client: QdrantClient | None = None
 STORE = "in-memory"  # reported by /health: qdrant-cloud, local-disk or in-memory
 if QDRANT_URL and QDRANT_API_KEY:
     try:
@@ -59,13 +59,15 @@ if QDRANT_URL and QDRANT_API_KEY:
         client_candidate = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY, timeout=settings.qdrant_timeout_seconds)
         # Ping the collections to test connection
         client_candidate.get_collections()
-        qdrant_client = client_candidate
+        _remote_client = client_candidate
         STORE = "qdrant-cloud"
         print("[QDRANT] Connected to Qdrant Cloud cluster successfully.")
     except Exception as e:
         print(f"[QDRANT] Remote connection failed: {type(e).__name__}. Falling back to a local store.")
 
-if qdrant_client is None:
+if _remote_client is not None:
+    qdrant_client = _remote_client
+else:
     # On-disk local store so saved investigations survive a backend restart.
     # QDRANT_PATH=":memory:" keeps everything in RAM (used by the tests).
     local_path = os.getenv("QDRANT_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), ".qdrant"))
@@ -109,7 +111,7 @@ _LOCK = nullcontext() if STORE == "qdrant-cloud" else threading.RLock()
 _WORKERS = ThreadPoolExecutor(max_workers=settings.memory_workers, thread_name_prefix="qg-memory")
 
 
-def submit(fn: Callable[..., T], *args, **kwargs) -> Future[T]:
+def submit(fn: Callable[..., T], *args: Any, **kwargs: Any) -> Future[T]:
     """Start a memory call in a worker thread. Embedding and Qdrant calls are blocking HTTP
     and would freeze telemetry for every visitor on the event loop. The active session is a
     context variable, so the context is copied into the worker."""
@@ -123,7 +125,7 @@ _LOW_PRIORITY_WORKERS = ThreadPoolExecutor(max_workers=settings.history_workers,
 _low_priority_slots = threading.BoundedSemaphore(settings.max_queued_history)
 
 
-def submit_low_priority(fn: Callable[..., T], *args, **kwargs) -> Future[T] | None:
+def submit_low_priority(fn: Callable[..., T], *args: Any, **kwargs: Any) -> Future[T] | None:
     """Like submit(), but returns None and does nothing when the queue is full."""
     if not _low_priority_slots.acquire(blocking=False):
         print("[QDRANT] History queue is full; dropped a write.")
@@ -134,7 +136,7 @@ def submit_low_priority(fn: Callable[..., T], *args, **kwargs) -> Future[T] | No
     return future
 
 
-async def run_async(fn: Callable[..., T], *args, **kwargs) -> T:
+async def run_async(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     return await asyncio.wrap_future(submit(fn, *args, **kwargs))
 
 
@@ -162,10 +164,11 @@ def _get_hashing_embedding(text: str, dimensions: int = 384) -> list[float]:
 
 
 def get_gemini_embedding(text: str, api_key: str) -> list[float]:
-    """Generates embedding using Google Generative Language API (gemini-embedding-2)."""
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent"
+    """Generates embedding using Google Generative Language API."""
+    model = f"models/{settings.gemini_embedding_model}"
+    url = f"{settings.gemini_api_url.rstrip('/')}/{model}:embedContent"
     payload = {
-        "model": "models/gemini-embedding-2",
+        "model": model,
         "content": {
             "parts": [{"text": text}]
         }
@@ -193,9 +196,9 @@ def get_embedding(text: str) -> list[float]:
             }
             payload = {
                 "input": text,
-                "model": "text-embedding-3-small"
+                "model": settings.openai_embedding_model
             }
-            resp = httpx.post("https://api.openai.com/v1/embeddings", headers=headers, json=payload,
+            resp = httpx.post(f"{settings.openai_api_url.rstrip('/')}/embeddings", headers=headers, json=payload,
                               timeout=settings.embedding_timeout_seconds)
             if resp.status_code == 200:
                 return resp.json()["data"][0]["embedding"]
@@ -213,7 +216,7 @@ def _client_id() -> str:
 
 
 def _scope(category: str | None = None) -> Filter:
-    must = [FieldCondition(key="client_id", match=MatchValue(value=_client_id()))]
+    must: list[Condition] = [FieldCondition(key="client_id", match=MatchValue(value=_client_id()))]
     if category:
         must.append(FieldCondition(key="category", match=MatchValue(value=category)))
     return Filter(must=must)
@@ -259,7 +262,7 @@ def search_memory(query: str, limit: int = 5, category: str | None = None) -> li
                 query_filter=query_filter,
             )
         
-        return [hit.payload for hit in results.points]
+        return [hit.payload for hit in results.points if hit.payload]
     except Exception as e:
         print(f"[QDRANT] Error searching memory: {e}")
         return []

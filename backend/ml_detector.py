@@ -25,6 +25,7 @@ from typing import Any
 
 import numpy as np
 
+from models import ClassifiedEvent, RawEvent
 from settings import settings
 
 MODEL_PATH = Path(__file__).resolve().parent / "ml" / "model.json"
@@ -180,7 +181,7 @@ class MLAnomalyDetector:
         return len(times) == SSH_BRUTE_ATTEMPTS and now - times[0] <= SSH_BRUTE_WINDOW_SECONDS
 
     # ── features & inference ────────────────────────────────────
-    def features_for(self, event: dict) -> np.ndarray:
+    def features_for(self, event: RawEvent) -> np.ndarray:
         src, port = event["src_ip"], int(event["port"])
         ports = self.by_src.get(src, deque([port]))
         count = len(ports)
@@ -210,7 +211,7 @@ class MLAnomalyDetector:
         e = np.exp(logits)
         return e / e.sum()
 
-    def classify(self, event: dict) -> dict:
+    def classify(self, event: RawEvent) -> ClassifiedEvent:
         now = time.time()
         src, port, nbytes = event["src_ip"], int(event["port"]), int(event["bytes"])
         self._update(src, port, now)
@@ -263,6 +264,6 @@ class MLAnomalyDetector:
             "score": round(score, 3),
             "detector": detector,
             "mitre": (
-                {"id": t[0], "name": t[1], "tactic": t[2]} if (t := MITRE_ATTACK.get(attack_type)) else None
+                {"id": t[0], "name": t[1], "tactic": t[2]} if (t := MITRE_ATTACK.get(attack_type or "")) else None
             ),
         }

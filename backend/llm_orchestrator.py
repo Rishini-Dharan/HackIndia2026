@@ -15,12 +15,15 @@ Supports four modes:
 import json
 import os
 import time
+from collections.abc import Awaitable, Callable
 
 import httpx
 
 import qdrant_memory
-from llm_budget import llm_calls_available, record_rate_limit_headers, tokens_available
+from connections import agent_message
+from llm_budget import llm_calls_available, record_rate_limit_headers, reserved_tokens, tokens_available
 from llm_trace import record_call
+from models import PlannerMessage
 from planner_tools import RENDER_WIDGET_TOOL, SYSTEM_PROMPT, parse_widget_batch, widget_message
 from scripted_planner import scripted_route
 from session import current_session
@@ -51,6 +54,15 @@ LLM_PROVIDER = os.getenv("LLM_PROVIDER") or _default_provider()
 LAST_MODE: dict = {"mode": "scripted" if LLM_PROVIDER == "mock" else "llm", "provider": LLM_PROVIDER, "reason": ""}
 
 
+class EmptyAnswer(Exception):
+    """The model replied with no text."""
+
+
+def _call_status(e: Exception) -> str:
+    """For the trace: what went wrong, without any message text."""
+    return f"HTTP {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else type(e).__name__
+
+
 def _set_mode(mode: str, provider: str, reason: str = "", model: str = "") -> None:
     LAST_MODE.update(mode=mode, provider=provider, reason=reason, model=model)
     current_session().agent_mode = dict(LAST_MODE)  # per visitor: another visitor's reply may overwrite LAST_MODE
@@ -58,7 +70,7 @@ def _set_mode(mode: str, provider: str, reason: str = "", model: str = "") -> No
 
 # ── OpenAI Mode ──────────────────────────────────────────────────
 
-async def _openai_compatible_route(user_text: str, *, api_url: str, api_key: str, model: str) -> list[dict]:
+async def _openai_compatible_route(user_text: str, *, api_url: str, api_key: str, model: str) -> list[PlannerMessage]:
     """
     Generic route for any OpenAI-compatible API (OpenAI, Groq, Together, etc.).
     Uses chat completions with tool calling.
@@ -99,15 +111,14 @@ async def _openai_compatible_route(user_text: str, *, api_url: str, api_key: str
             resp.raise_for_status()
             data = resp.json()
     except Exception as e:
-        status = f"HTTP {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else type(e).__name__
-        record_call(provider, model, started, time.time(), error=status)
+        record_call(provider, model, started, time.time(), error=_call_status(e))
         raise  # plan_investigation logs the provider's error code; its full text can quote the visitor
 
     choice = data["choices"][0]
     cut_off = choice.get("finish_reason") == "length"
     record_call(provider, model, started, time.time(), data.get("usage"), "output limit reached" if cut_off else "")
     message = choice["message"]
-    results = []
+    results: list[PlannerMessage] = []
 
     # Check for tool calls
     if message.get("tool_calls"):
@@ -149,11 +160,11 @@ async def _openai_compatible_route(user_text: str, *, api_url: str, api_key: str
     return results
 
 
-async def _openai_route(user_text: str) -> list[dict]:
+async def _openai_route(user_text: str) -> list[PlannerMessage]:
     """Route via OpenAI chat completions."""
     return await _openai_compatible_route(
         user_text,
-        api_url="https://api.openai.com/v1/chat/completions",
+        api_url=f"{settings.openai_api_url.rstrip('/')}/chat/completions",
         api_key=OPENAI_API_KEY,
         model=OPENAI_MODEL,
     )
@@ -164,7 +175,7 @@ async def _openai_route(user_text: str) -> list[dict]:
 GROQ_FALLBACK_MODEL = os.getenv("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b")
 
 
-async def _groq_route(user_text: str, model: str | None = None) -> list[dict]:
+async def _groq_route(user_text: str, model: str | None = None) -> list[PlannerMessage]:
     """Route via Groq cloud API (OpenAI-compatible, ultra-fast inference)."""
     return await _openai_compatible_route(
         user_text,
@@ -176,10 +187,10 @@ async def _groq_route(user_text: str, model: str | None = None) -> list[dict]:
 
 # ── Ollama Mode ──────────────────────────────────────────────────
 
-async def _ollama_route(user_text: str) -> list[dict]:
+async def _ollama_route(user_text: str) -> list[PlannerMessage]:
     """Route via local Ollama API. Raises when it is unavailable or has no answer."""
+    started = time.time()
     try:
-        started = time.time()
         async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
             resp = await client.post(
                 f"{OLLAMA_BASE_URL}/api/chat",
@@ -194,16 +205,17 @@ async def _ollama_route(user_text: str) -> list[dict]:
                 },
             )
             resp.raise_for_status()
-            data = resp.json()
-
-        record_call("ollama", OLLAMA_MODEL, started, time.time(),
-                    {"prompt_tokens": data.get("prompt_eval_count"), "completion_tokens": data.get("eval_count")})
-        content = data.get("message", {}).get("content", "")
+            body = resp.json()
+        content = ((body.get("message") or {}).get("content") or "").strip()
     except Exception as e:
-        raise RuntimeError(f"Ollama unavailable at {OLLAMA_BASE_URL}: {e}") from e
+        record_call("ollama", OLLAMA_MODEL, started, time.time(), error=_call_status(e))
+        raise
+    record_call("ollama", OLLAMA_MODEL, started, time.time(),
+                {"prompt_tokens": body.get("prompt_eval_count"), "completion_tokens": body.get("eval_count")},
+                "" if content else "empty answer")
     if not content:
-        raise RuntimeError("Ollama returned an empty answer")  # the scripted planner answers instead
-    return [{"type": "chat", "role": "agent", "content": content}]
+        raise EmptyAnswer  # the scripted planner answers instead
+    return [agent_message(content)]
 
 
 def _describe_error(e: Exception, model: str) -> str:
@@ -218,14 +230,15 @@ def _describe_error(e: Exception, model: str) -> str:
     return type(e).__name__
 
 
-async def plan_investigation(user_text: str) -> list[dict]:
+async def plan_investigation(user_text: str) -> list[PlannerMessage]:
     """
     Main entry point. Routes the message through the configured LLM provider.
     If the provider fails, the scripted planner answers and LAST_MODE records why,
     so the UI can show that the reply did not come from a model.
     """
     provider = LLM_PROVIDER.lower()
-    routes = {"groq": (_groq_route, GROQ_API_KEY), "openai": (_openai_route, OPENAI_API_KEY), "ollama": (_ollama_route, "local")}
+    routes: dict[str, tuple[Callable[[str], Awaitable[list[PlannerMessage]]], str]] = {
+        "groq": (_groq_route, GROQ_API_KEY), "openai": (_openai_route, OPENAI_API_KEY), "ollama": (_ollama_route, "local")}
 
     if provider not in routes:
         _set_mode("scripted", "mock", "no LLM provider configured")
@@ -235,10 +248,9 @@ async def plan_investigation(user_text: str) -> list[dict]:
     if not key:
         _set_mode("scripted", "mock", f"{provider} selected but no API key set")
         return await scripted_route(user_text)
-    if provider != "groq":
-        models = [None]
-    else:
-        models = [m for m in dict.fromkeys([GROQ_MODEL, GROQ_FALLBACK_MODEL]) if m]
+    # Only Groq has a second model. Every provider's own model name goes into error messages.
+    models = [m for m in dict.fromkeys([GROQ_MODEL, GROQ_FALLBACK_MODEL]) if m] if provider == "groq" else [
+        OPENAI_MODEL if provider == "openai" else OLLAMA_MODEL]
     last_error = ""
     for model in models:
         if provider == "groq" and not tokens_available(model):
@@ -246,12 +258,16 @@ async def plan_investigation(user_text: str) -> list[dict]:
         if not llm_calls_available():
             break
         try:
-            result = await (route(user_text, model) if provider == "groq" else route(user_text))
-            _set_mode("llm", provider, model=model or "")
-            return result
+            if provider == "groq":
+                with reserved_tokens(model):
+                    answer = await _groq_route(user_text, model)
+            else:
+                answer = await route(user_text)
+            _set_mode("llm", provider, model=model)
+            return answer
         except Exception as e:
-            reason = _describe_error(e, model or OPENAI_MODEL)  # only Groq has several models
-            print(f"[LLM] {provider} {model or ''} error: {reason}. Trying the next option.")
+            reason = _describe_error(e, model)
+            print(f"[LLM] {provider} {model} error: {reason}. Trying the next option.")
             last_error = f"{provider} request failed: {reason}"
     _set_mode("scripted", "mock", last_error or "shared LLM budget busy, try again in a minute")
     return await scripted_route(user_text)

@@ -86,7 +86,7 @@ async def contain(manager: ConnectionManager, websocket: WebSocket, session_id: 
 
     summary = (f"✅ **Containment applied**\n\n**IPs:** {addresses}\n**Result:** {result} for {request.duration}h, "
                f"{'all traffic' if request.scope == 'global' else 'traffic to internal hosts only'}.")
-    if contained_case:
+    if saving is not None:
         await show_case(manager)
         saved = await finish(saving)
         await manager.send_personal(websocket, agent_message(summary + (
