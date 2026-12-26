@@ -197,6 +197,7 @@ class IngestBatch(BaseModel):
 
 
 MAX_REPORTED_ERRORS = 5
+_deliveries: dict[str, asyncio.Task[int]] = {}  # client id -> its batch that is still being sent
 
 
 def _validate_events(raw_events: list[Any]) -> tuple[list[RawEvent], list[dict[str, Any]]]:
@@ -232,9 +233,15 @@ async def ingest(batch: IngestBatch) -> dict[str, Any]:
             results = [await sim.process_event(manager, raw.copy()) for raw in events]
         return sum(bool(result.get("is_threat")) for result in results)
 
-    # Side by side, so a slow browser delays only its own visitor.
-    others = sorted(manager.connected_client_ids() - {session.DEFAULT_CLIENT_ID})
-    threats, *_ = await asyncio.gather(*(classify_for(client_id) for client_id in [session.DEFAULT_CLIENT_ID, *others]))
+    threats = await classify_for(session.DEFAULT_CLIENT_ID)
+    for client_id in [c for c, delivery in _deliveries.items() if delivery.done()]:
+        if error := _deliveries.pop(client_id).exception():
+            print(f"[INGEST] Delivery failed: {error_name(error)}")
+    # A slow browser delays only its own visitor, who misses batches until the last one is through.
+    for client_id in manager.connected_client_ids() - _deliveries.keys() - {session.DEFAULT_CLIENT_ID}:
+        _deliveries[client_id] = asyncio.create_task(classify_for(client_id))
+    if _deliveries:
+        await asyncio.wait(_deliveries.values(), timeout=settings.ingest_wait_seconds)
     summary: dict[str, Any] = {"accepted": len(events), "threats": threats}
     if rejected:
         summary |= {"rejected": len(rejected), "errors": rejected[:MAX_REPORTED_ERRORS]}

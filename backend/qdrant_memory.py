@@ -184,8 +184,8 @@ def submit(fn: Callable[..., T], *args: Any, **kwargs: Any) -> Future[T]:
 
 # Traces have their own small pool and a bounded queue: when their server is slow they are
 # dropped instead of holding up saves and reads for every visitor.
-_LOW_PRIORITY_WORKERS = ThreadPoolExecutor(max_workers=settings.history_workers, thread_name_prefix="qg-low")
-_low_priority_slots = threading.BoundedSemaphore(settings.max_queued_history)
+_LOW_PRIORITY_WORKERS = ThreadPoolExecutor(max_workers=settings.low_priority_workers, thread_name_prefix="qg-low")
+_low_priority_slots = threading.BoundedSemaphore(settings.max_queued_low_priority)
 
 
 def submit_low_priority(fn: Callable[..., T], *args: Any, **kwargs: Any) -> Future[T] | None:

@@ -12,6 +12,7 @@ FastAPI backend (`backend/`), React and Zustand frontend (`frontend/`), Java tel
 - Visitor state: `session.current_session()`. Never keep per-visitor state in module globals.
 - Rate limits: `session.allow_chat`, `session.allow_action`, `session.allow_message` (all messages). Connection limits: `ConnectionManager.reserve`.
 - "Saved" messages: add `workspace.temporary_storage_note()`, which warns while Qdrant Cloud is unreachable.
+- When a containment rule ends: `workspace.end_containment()`, so the case stops showing its source as contained.
 - Memory: `workspace.remember` for writes, `qdrant_memory.run_async` to read. All stay off the event loop.
 - Sending: `ConnectionManager`. Use `send_error` for a request that did nothing, and pass its `requestId`.
 - Typed shapes (events, widgets, messages) and IP parsing: `backend/models.py`.

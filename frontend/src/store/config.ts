@@ -2,6 +2,10 @@
 
 export const BACKEND_URL: string = import.meta.env.VITE_WS_URL || 'ws://localhost:8000/ws/chat'
 
+/** Same as max_chat_chars in backend/settings.py. Without it a very long paste would only
+ *  make the server drop the connection, which a proxy can report much later. */
+export const MAX_CHAT_CHARS = 2000
+
 /** Host shown in the UI; falls back to the raw value if VITE_WS_URL is not a full URL. */
 export const BACKEND_LABEL: string = (() => {
   try {

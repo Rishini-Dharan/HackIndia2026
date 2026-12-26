@@ -13,7 +13,8 @@ export default function InvestigationBanner() {
 
   const closed = activeWorkspace.status === 'neutralized' || activeWorkspace.status === 'false_positive'
   const statusLabel = activeWorkspace.status === 'neutralized' ? 'NEUTRALIZED'
-    : activeWorkspace.status === 'false_positive' ? 'FALSE POSITIVE' : 'UNDER INVESTIGATION'
+    : activeWorkspace.status === 'false_positive' ? 'FALSE POSITIVE'
+    : activeWorkspace.status === 'containment_ended' ? 'CONTAINMENT ENDED' : 'UNDER INVESTIGATION'
 
   return (
     <div className="bg-gradient-to-br from-threat/15 to-void border border-threat/25 rounded-2xl p-5 shadow-xl relative overflow-hidden shrink-0">

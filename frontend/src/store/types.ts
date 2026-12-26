@@ -38,7 +38,7 @@ export interface InvestigationWorkspace {
   evidence: string[]
   layout: WidgetDescriptor[]
   /** Set by whoever owns the case; the banner shows it instead of guessing from chat text. */
-  status?: 'active' | 'neutralized' | 'false_positive'
+  status?: 'active' | 'neutralized' | 'false_positive' | 'containment_ended'
 }
 
 export interface AgentMode {
