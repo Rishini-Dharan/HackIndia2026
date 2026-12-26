@@ -8,15 +8,20 @@
 
 import type { WidgetDescriptor } from '../store/useWebSocketStore'
 import { useWebSocketStore } from '../store/useWebSocketStore'
-import LiveTrafficChart from './widgets/LiveTrafficChart'
 import ThreatTopology from './widgets/ThreatTopology'
 import MitigationAction from './widgets/MitigationAction'
 import IncidentTriageBoard from './widgets/IncidentTriageBoard'
 import DynamicDashboard from './widgets/DynamicDashboard'
 import VerdictPrompt from './widgets/VerdictPrompt'
 import { X, Minimize2, Maximize2, Activity, Network, ShieldAlert, AlertCircle, LayoutDashboard } from 'lucide-react'
-import { Component as ReactComponent, useState } from 'react'
+import { Component as ReactComponent, Suspense, lazy, useState } from 'react'
 import { motion } from 'framer-motion'
+
+// The chart library is nearly half of the app, so it loads separately. Fetching starts at once:
+// the page doesn't wait for it, and a deploy later in the visit can't remove the file first.
+const chartModule = import('./widgets/LiveTrafficChart')
+chartModule.catch(() => {})  // reported by the error boundary when a chart is shown
+const LiveTrafficChart = lazy(() => chartModule)
 
 // ── Component Registry ───────────────────────────────────────────
 
@@ -59,7 +64,7 @@ class WidgetErrorBoundary extends ReactComponent<{ children: React.ReactNode }, 
   }
   render() {
     return this.state.failed
-      ? <p className="text-xs text-amber" role="alert">This widget received data it can't display. Close it and ask again.</p>
+      ? <p className="text-xs text-amber" role="alert">This widget couldn't be displayed. Close it and ask again, or reload the page.</p>
       : this.props.children
   }
 }
@@ -137,7 +142,9 @@ export default function WidgetRenderer({ descriptor }: { descriptor: WidgetDescr
       >
         <div className="p-4">
           <WidgetErrorBoundary>
-            <Component props={descriptor.props} />
+            <Suspense fallback={<p className="text-xs text-text-dim">Loading…</p>}>
+              <Component props={descriptor.props} />
+            </Suspense>
           </WidgetErrorBoundary>
         </div>
       </motion.div>

@@ -42,6 +42,9 @@ class Session:
     blocked_ips: set = field(default_factory=set)
     mitigation_time: float | None = None
     recent_events: deque[tuple[float, ClassifiedEvent]] = field(default_factory=lambda: deque(maxlen=1000))
+    # Kept apart from recent_events, where ordinary traffic would push them out within minutes.
+    recent_detections: deque[tuple[float, ClassifiedEvent]] = field(
+        default_factory=lambda: deque(maxlen=settings.max_recent_detections))
     detector: MLAnomalyDetector = field(default_factory=MLAnomalyDetector)
     last_seen: float = field(default_factory=time.time)
     chat_times: deque = field(default_factory=deque)
@@ -58,6 +61,7 @@ class Session:
     actions_taken: list = field(default_factory=list)
     pending_cases: dict[str, tuple[float, ClassifiedEvent]] = field(default_factory=dict)  # src ip -> (time, event), seen while another case is open
     dismissed: dict = field(default_factory=dict)  # src ip -> time the operator dismissed it
+    false_positives: set = field(default_factory=set)  # dismissed sources the operator judged legitimate
     acknowledged: set = field(default_factory=set)  # incident ids
     pending_saves: set = field(default_factory=set)  # memory writes still running
     pending_history: set = field(default_factory=set)  # low-priority writes still queued or running

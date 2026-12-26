@@ -220,6 +220,12 @@ async def finish_pending_saves() -> None:
         await finish(future)
 
 
+def temporary_storage_note() -> str:
+    """Added to "saved" messages while the cloud store is unreachable."""
+    return ("\n\n⚠️ Cloud storage is unreachable, so this is kept in temporary memory until it returns. "
+            "A restart before then would lose it.") if qdrant_memory.storage_is_temporary() else ""
+
+
 def _next_save_time() -> datetime:
     """Now, but always later than this visitor's previous save. The clock can return the same
     value twice, and "latest case" must not depend on a tie."""
@@ -261,13 +267,20 @@ async def restore_latest_investigation(manager: ConnectionManager, websocket: We
     """Reopen the most recently saved case exactly as it was stored. Returns False
     when nothing restorable is saved, so the planner can answer instead."""
     visitor = current_session()
-    saved = None
+    saved, unavailable = None, False
     if visitor.case_status != "active":
         await finish_pending_saves()
-        saved = await qdrant_memory.run_async(qdrant_memory.get_latest_investigation)
+        try:
+            saved = await qdrant_memory.run_async(qdrant_memory.get_latest_investigation)
+        except qdrant_memory.MemoryUnavailable:
+            unavailable = True
     if visitor.case_status == "active":  # already open, or opened while memory was read
         await manager.send_personal(websocket, agent_message(f"Case **{visitor.case_id}** is already open."))
         await show_case(manager, websocket)
+        return True
+    if unavailable:
+        await manager.send_error(websocket, "Your saved cases can't be read right now, so I can't tell whether there is one "
+                                            "to reopen. Please try again in a minute.")
         return True
     try:
         case = SavedCase.model_validate(saved)

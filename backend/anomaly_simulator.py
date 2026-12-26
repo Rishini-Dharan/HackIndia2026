@@ -22,6 +22,7 @@ from typing import TypedDict
 from ipaddress import ip_address, ip_network
 from datetime import datetime, timezone
 from connections import ConnectionManager, agent_message
+from log_privacy import error_name
 from models import BlockedEvent, ClassifiedEvent, ContainmentRule, RawEvent, Scope, Strategy
 from session import current_session
 from settings import settings
@@ -254,7 +255,18 @@ def unblock_ips(ips: list[str]) -> list[str]:
         visitor.blocked_ips.discard(ip)
         visitor.containment.pop(ip, None)
         visitor.detections_by_src.pop(ip, None)  # needs fresh detections before it alerts again
+    if removed:
+        kept = [(t, event) for t, event in visitor.recent_detections if event["src_ip"] not in removed]
+        visitor.recent_detections.clear()
+        visitor.recent_detections.extend(kept)
     return removed
+
+
+def _judged_legitimate(src: str) -> bool:
+    """Closed as a false positive, and its alerts are still paused. A case that was only
+    dismissed doesn't count: its source stays on the map and in triage."""
+    visitor = current_session()
+    return src in visitor.false_positives and time.time() - visitor.dismissed.get(src, 0) < DISMISS_SECONDS
 
 
 def unblock_all() -> None:
@@ -298,7 +310,7 @@ def _is_contained(event: RawEvent) -> bool:
     return True
 
 
-# Recent classified events, the only source for topology and containment targets.
+# Recent detections are the only source for attackers, incidents and containment targets.
 TOPOLOGY_WINDOW_SECONDS = settings.topology_window_seconds
 MAX_NODES_PER_GROUP = 6
 
@@ -322,13 +334,13 @@ def active_attackers(window_s: float = TOPOLOGY_WINDOW_SECONDS) -> list[str]:
     cutoff = time.time() - window_s
     seen: dict[str, None] = {}
     counts: Counter = Counter()
-    for t, event in reversed(current_session().recent_events):
+    for t, event in reversed(current_session().recent_detections):
         if t < cutoff:
             break
-        if event["is_threat"] and event["src_ip"] not in current_session().blocked_ips:
+        if event["src_ip"] not in current_session().blocked_ips:
             counts[event["src_ip"]] += 1
             seen.setdefault(event["src_ip"], None)
-    return [ip for ip in seen if counts[ip] >= ALERT_MIN_DETECTIONS]
+    return [ip for ip in seen if counts[ip] >= ALERT_MIN_DETECTIONS and not _judged_legitimate(ip)]
 
 
 def build_topology(window_s: float = TOPOLOGY_WINDOW_SECONDS) -> dict:
@@ -340,9 +352,10 @@ def build_topology(window_s: float = TOPOLOGY_WINDOW_SECONDS) -> dict:
     # Same rule as opening a case: a source counts as an attacker only after
     # ALERT_MIN_DETECTIONS detections in the window, so a lone false positive on
     # normal traffic never appears as an attacker on the map.
-    detections = Counter(event["src_ip"] for event in recent if event["is_threat"])
-    threats = [event for event in recent if event["is_threat"] and event["src_ip"] not in current_session().blocked_ips
-               and detections[event["src_ip"]] >= ALERT_MIN_DETECTIONS]
+    detected = [event for t, event in current_session().recent_detections if t >= cutoff]
+    detections = Counter(event["src_ip"] for event in detected)
+    threats = [event for event in detected if event["src_ip"] not in current_session().blocked_ips
+               and detections[event["src_ip"]] >= ALERT_MIN_DETECTIONS and not _judged_legitimate(event["src_ip"])]
 
     pairs: dict[tuple, dict] = {}
     for event in threats:
@@ -398,12 +411,12 @@ def build_incidents() -> list[dict]:
     visitor = current_session()
     cutoff = time.time() - TOPOLOGY_WINDOW_SECONDS
     by_src: dict[str, list[ClassifiedEvent]] = {}
-    for t, event in visitor.recent_events:
-        if t >= cutoff and event["is_threat"]:
+    for t, event in visitor.recent_detections:
+        if t >= cutoff:
             by_src.setdefault(event["src_ip"], []).append(event)
     incidents = []
     for src, detections in by_src.items():
-        if len(detections) < ALERT_MIN_DETECTIONS:
+        if len(detections) < ALERT_MIN_DETECTIONS or _judged_legitimate(src):
             continue
         inc_id = f"INC-{src}"
         kind = Counter(e["attack_type"] for e in detections).most_common(1)[0][0]
@@ -433,6 +446,7 @@ async def open_case(manager: ConnectionManager, event: ClassifiedEvent) -> None:
     visitor = current_session()
     reset_current_workspace(event)
     visitor.pending_cases.pop(event["src_ip"], None)
+    visitor.false_positives.discard(event["src_ip"])
     case_id = visitor.case_id
     saving = start_saving_case("active", notes="Opened automatically on a critical detection.")
     print(f"[DETECT] {event['attack_type']} from {event['src_ip']} score={event['score']} via {event['detector']}")
@@ -480,6 +494,7 @@ async def process_event(manager: ConnectionManager, raw_event: RawEvent) -> Clas
         return event
 
     visitor.detections_seen += 1
+    visitor.recent_detections.append((now, event))
     detections = _record_detection(src, now)
     if src in visitor.dismissed and now - visitor.dismissed[src] >= DISMISS_SECONDS:
         del visitor.dismissed[src]
@@ -532,12 +547,12 @@ async def anomaly_simulator(manager: ConnectionManager) -> None:
                 *(_tick_for(manager, cid, simulate) for cid in manager.connected_client_ids()), return_exceptions=True)
             for outcome in outcomes:
                 if isinstance(outcome, Exception):
-                    print(f"[SIMULATOR] Tick failed: {type(outcome).__name__}: {outcome}")
+                    print(f"[SIMULATOR] Tick failed: {error_name(outcome)}")
             session.evict_idle(manager.connected_client_ids())
             await asyncio.sleep(0.5)
         except asyncio.CancelledError:
             print("[SIMULATOR] Anomaly simulator stopped.")
             raise
         except Exception as e:
-            print(f"[SIMULATOR] Error: {e}")
+            print(f"[SIMULATOR] Error: {error_name(e)}")
             await asyncio.sleep(1)

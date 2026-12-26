@@ -28,6 +28,10 @@ class Settings(BaseModel):
     chats_per_minute_per_ip: int = Field(default=40, ge=1)
     actions_per_minute: int = Field(default=60, ge=1)
     max_sessions: int = Field(default=2000, ge=10)
+    # Each connected visitor costs simulator time twice a second, so connections are capped too.
+    max_connections: int = Field(default=150, ge=1)
+    max_connections_per_ip: int = Field(default=30, ge=1)
+    max_ingest_bytes: int = Field(default=1_000_000, ge=1000)
     idle_session_seconds: int = Field(default=3600, ge=60)
     max_chat_chars: int = Field(default=2000, ge=1)
 
@@ -38,6 +42,7 @@ class Settings(BaseModel):
     pending_case_seconds: int = Field(default=600, ge=0)  # a queued attacker older than this opens no case
     max_pending_cases: int = Field(default=20, ge=0)
     topology_window_seconds: int = Field(default=600, ge=1)
+    max_recent_detections: int = Field(default=5000, ge=100)  # per visitor, inside that window
     ssh_brute_attempts: int = Field(default=10, ge=2)  # connections from one source to one host
     ssh_brute_window_seconds: float = Field(default=60, gt=0)
     ingest_takeover_seconds: float = Field(default=3, gt=0)  # the simulator pauses this long after an ingest batch
@@ -48,6 +53,7 @@ class Settings(BaseModel):
 
     # Memory
     qdrant_timeout_seconds: int = Field(default=5, ge=1)
+    qdrant_retry_seconds: float = Field(default=60, gt=0)  # between attempts to reach an unreachable cloud store
     embedding_timeout_seconds: float = Field(default=8, gt=0)
     # A different embedding model must return vectors of the size set in qdrant_memory.py.
     gemini_embedding_model: str = "gemini-embedding-2"

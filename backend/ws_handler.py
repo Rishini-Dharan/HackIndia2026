@@ -17,7 +17,7 @@ from models import ChatReply, WidgetReply, parse_ips, parse_replies, request_id_
 from session import current_session
 from settings import settings
 from workspace import (discard_pending_history, finish, finish_pending_saves, has_case, remember, remember_history,
-                       reset_current_workspace)
+                       reset_current_workspace, temporary_storage_note)
 
 __all__ = ["ConnectionManager", "handle_ws_message", "reset_current_workspace", "session_state"]
 
@@ -56,8 +56,8 @@ async def _clear_memory(manager: ConnectionManager, websocket: WebSocket, reques
     visitor = current_session()
     anomaly_simulator.unblock_all()
     anomaly_simulator.set_attack_mode(False)
-    for store in (visitor.pending_cases, visitor.dismissed, visitor.acknowledged, visitor.actions_taken,
-                  visitor.detections_by_src, visitor.recent_events):
+    for store in (visitor.pending_cases, visitor.dismissed, visitor.false_positives, visitor.acknowledged, visitor.actions_taken,
+                  visitor.detections_by_src, visitor.recent_events, visitor.recent_detections):
         store.clear()
     reset_current_workspace()
     await manager.broadcast({"type": "session_cleared"})
@@ -91,6 +91,7 @@ async def _handle_action(manager: ConnectionManager, websocket: WebSocket, sessi
 
     elif action == "simulate_attack":
         anomaly_simulator.set_attack_mode(True)
+        await manager.broadcast({"type": "simulation_started"})
         await manager.send_personal(websocket, agent_message(
             f"⚡ **Attack simulation started** from `{visitor.sim_attacker}`. "
             + (f"Case **{visitor.case_id}** is still open, so this attacker's case waits until you close it."
@@ -99,6 +100,7 @@ async def _handle_action(manager: ConnectionManager, websocket: WebSocket, sessi
 
     elif action == "stop_simulation":
         anomaly_simulator.set_attack_mode(False)
+        await manager.broadcast({"type": "simulation_stopped"})
         await manager.send_personal(websocket, agent_message("🛡️ **Attack simulation stopped.**"))
 
     elif action in ("incident_acknowledged", "incident_isolated"):
@@ -139,7 +141,7 @@ async def _handle_action(manager: ConnectionManager, websocket: WebSocket, sessi
                                       category="form_submissions", metadata={"session_id": session_id}))
         if saved:
             await manager.send_personal(websocket, agent_message(
-                f"Saved to this session's memory: {text}. Nothing was changed on any device."))
+                f"Saved to this session's memory: {text}. Nothing was changed on any device." + temporary_storage_note()))
         else:
             await manager.send_error(websocket, "The form could not be saved, and nothing was changed on any device.", request_id)
 

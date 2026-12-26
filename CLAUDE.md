@@ -4,13 +4,14 @@ FastAPI backend (`backend/`), React and Zustand frontend (`frontend/`), Java tel
 
 ## Commands
 - Backend: `cd backend && pip install -r requirements-dev.txt`, then `pytest -q` (no keys or network needed) and `mypy`
-- Frontend: `cd frontend && npm ci && npm run build` (type-checks too), `npm test` (verdict phrases)
+- Frontend: `cd frontend && npm ci && npm run build` (type-checks too), `npm test` (verdict phrases, sandbox walkthrough)
 - Planner eval: `cd backend && python eval/run_eval.py --delay 10` (uses the real LLM when a key is set)
 
 ## Use these instead of writing your own
 - Limits and timings: `backend/settings.py`. Don't put new constants in modules.
 - Visitor state: `session.current_session()`. Never keep per-visitor state in module globals.
-- Rate limits: `session.allow_chat`, `session.allow_action`.
+- Rate limits: `session.allow_chat`, `session.allow_action`. Connection limits: `ConnectionManager.reserve`.
+- "Saved" messages: add `workspace.temporary_storage_note()`, which warns while Qdrant Cloud is unreachable.
 - Memory: `workspace.remember` for writes that matter, `workspace.remember_history` for chat history (dropped under load), `qdrant_memory.run_async` to read. All stay off the event loop.
 - Sending: `ConnectionManager`. Use `send_error` for a request that did nothing, and pass its `requestId`.
 - Typed shapes (events, widgets, messages) and IP parsing: `backend/models.py`.
@@ -23,6 +24,6 @@ FastAPI backend (`backend/`), React and Zustand frontend (`frontend/`), Java tel
 - Say something was saved, blocked or deleted only after checking that it was.
 - Chat commands that change a case match the whole request, not a keyword. Unclear false-positive wording gets a button. The rules exist twice, in `backend/verdicts.py` and `frontend/src/store/verdict.ts`; add phrases to `backend/tests/verdict_phrases.json`, which tests both.
 - `case_status == "active"` is the only record that a case is open. Don't add another flag.
-- Never put a key in a URL or print an exception that may contain one. Log the error type. The same goes for rejected model output, which can repeat what a visitor typed.
+- Never put a key in a URL or print an exception that may contain one. Log `log_privacy.error_name(e)`. The same goes for rejected model output, which can repeat what a visitor typed.
 - Text typed by visitors, including saved memories, never goes into the system prompt.
 - Model-written widget props go through `widget_props.clean_props`.

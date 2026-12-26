@@ -38,6 +38,8 @@ services:
       - QDRANT_URL=${QDRANT_URL:-}
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       # Used when QDRANT_URL is empty; the volume keeps saved cases across rebuilds.
+      # The backend no longer runs as root. A volume created before that needs this once:
+      #   docker compose run --rm --user root backend chown -R app /data
       - QDRANT_PATH=/data/qdrant
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}

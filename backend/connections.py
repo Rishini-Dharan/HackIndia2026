@@ -1,6 +1,7 @@
 """WebSocket connections, grouped by visitor."""
 
 import uuid
+from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
@@ -8,6 +9,7 @@ from fastapi import WebSocket
 
 from models import ChatMessage
 from session import current_session
+from settings import settings
 
 
 def agent_message(text: str) -> ChatMessage:
@@ -21,6 +23,27 @@ class ConnectionManager:
     def __init__(self) -> None:
         self.active_connections: dict[str, WebSocket] = {}
         self.owner: dict[str, str] = {}  # connection id -> client id
+        self.open_slots = 0
+        self.slots_by_address: Counter[str] = Counter()
+
+    def reserve(self, address: str | None) -> bool:
+        """Take a connection slot, or return False when the server or this address is full.
+        Without a known address only the total applies. Pair every success with release()."""
+        if self.open_slots >= settings.max_connections:
+            return False
+        if address:
+            if self.slots_by_address[address] >= settings.max_connections_per_ip:
+                return False
+            self.slots_by_address[address] += 1
+        self.open_slots += 1
+        return True
+
+    def release(self, address: str | None) -> None:
+        self.open_slots -= 1
+        if address:
+            self.slots_by_address[address] -= 1
+            if not self.slots_by_address[address]:
+                del self.slots_by_address[address]
 
     async def connect(self, websocket: WebSocket, client_id: str) -> str:
         await websocket.accept()

@@ -438,16 +438,19 @@ def _greets(text: str) -> bool:
 # The first match wins, so the order matters: "live attack map" is about traffic. Keywords
 # match inside words too, and are compared with the lower-cased message.
 INTENTS: list[tuple[Callable[[str], bool], Callable[[str], Awaitable[list[PlannerMessage]]]]] = [
+    # First, because these requests usually name the attack or the traffic too.
+    (_mentions("block rule", "block rules", "block list", "blocklist", "active blocks"), _firewall_rules),
+    (_mentions("mitigate", "block", "isolate", "quarantine", "rate-limit", "rate limit"), _mitigation),
     (_mentions("traffic", "monitor", "live", "stream", "packets", "bandwidth", "network"), _traffic),
     (_mentions("threat", "topology", "blast", "attack", "map", "graph", "radius", "analyze", "analyse"), _topology),
     (_mentions("dashboard", "overview", "status"), _overview),
     (_mentions("triage", "summary", "board", "active threats", "incidents", "list"), _triage),
-    (_mentions("rule", "firewall", "blocked", "active blocks"), _firewall_rules),
+    (_mentions("rule", "firewall", "blocked"), _firewall_rules),
     (_mentions("process", "system", "load", "cpu"), _backend_health),
     (_mentions("resume", "cv", "profile", "creator"), _operator_profile),
     (_mentions("continue", "saved cases", "case", "investigation"), _saved_cases),
     (_mentions("privilege escalation", "cloud iam", "iam anomaly", "cloud attack"), _iam_example),
-    (_mentions("mitigate", "block", "isolate", "quarantine", "action", "respond"), _mitigation),
+    (_mentions("action", "respond"), _mitigation),
     (_mentions("help", "what can", "capabilities"), _help),
     (_mentions("joke", "jokes", "funny"), _joke),
     (_mentions("weather", "forecast", "temperature"), _weather),

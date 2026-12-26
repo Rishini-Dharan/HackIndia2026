@@ -19,17 +19,22 @@ if _env_path.exists() and not os.getenv("QG_SKIP_DOTENV"):  # tests set this so 
     print(f"[CONFIG] Loaded env from {_env_path}")
 
 import hmac
-from ipaddress import ip_address
+from ipaddress import IPv4Address, ip_address, ip_network
 from datetime import datetime, timezone
 import time
 from typing import Any, cast
 
-from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi import FastAPI, HTTPException, Security, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.security import APIKeyHeader
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from log_privacy import hide_query_strings
+from log_privacy import error_name, hide_query_strings
 from models import RawEvent, request_id_of
+from settings import settings
 from ws_handler import ConnectionManager, handle_ws_message, session_state
 import anomaly_simulator as sim
 import session
@@ -48,14 +53,25 @@ WS_TOKEN = os.getenv("QG_WS_TOKEN", "")
 CLIENT_IP_HEADER = os.getenv("QG_CLIENT_IP_HEADER", "")
 
 
+def _network_of(address: str | None) -> str | None:
+    """What counts as one address for the limits. An IPv6 user has a whole /64 to pick from."""
+    try:
+        ip = ip_address((address or "").strip())
+    except ValueError:
+        return address
+    if isinstance(ip, IPv4Address):
+        return str(ip)
+    return str(ip.ipv4_mapped or ip_network((ip, 64), strict=False))
+
+
 def _client_ip(websocket: WebSocket) -> str | None:
     """The visitor's address for rate limiting, or None when only a proxy's is known
     (limiting on that would throttle every visitor together)."""
     if CLIENT_IP_HEADER:
-        return websocket.headers.get(CLIENT_IP_HEADER)
+        return _network_of(websocket.headers.get(CLIENT_IP_HEADER))
     if "x-forwarded-for" in websocket.headers or websocket.client is None:
         return None
-    return websocket.client.host
+    return _network_of(websocket.client.host)
 
 
 def _token_ok(expected: str, given: str | None) -> bool:
@@ -67,13 +83,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Startup / shutdown lifecycle."""
     print("[Q-Guardian OS] Backend starting...")
     print(f"[Q-Guardian OS] Planner: {llm_orchestrator.LAST_MODE}")
-    task = asyncio.create_task(sim.anomaly_simulator(manager))
+    tasks = [asyncio.create_task(sim.anomaly_simulator(manager)), asyncio.create_task(qdrant_memory.keep_trying_cloud())]
     yield
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
     print("[Q-Guardian OS] Backend shut down.")
 
 
@@ -84,6 +98,43 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+
+class IngestGuard:
+    """Checks the token and size of a POST /ingest before its body is read. FastAPI parses
+    the whole body first, so a check inside the route comes too late."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] != "/ingest" or scope["method"] != "POST":
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        if not _token_ok(INGEST_TOKEN, headers.get("x-ingest-token")):
+            refusal = JSONResponse({"detail": "invalid or missing X-Ingest-Token"}, status.HTTP_401_UNAUTHORIZED)
+            await refusal(scope, receive, send)
+            return
+        limit = settings.max_ingest_bytes
+        too_large = f"batch larger than {limit:,} bytes"
+        declared = headers.get("content-length", "")
+        if declared.isdecimal() and int(declared) > limit:
+            await JSONResponse({"detail": too_large}, 413)(scope, receive, send)
+            return
+        received = 0
+
+        async def receive_up_to_limit() -> Message:  # a chunked body declares no length
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > limit:
+                raise HTTPException(413, too_large)
+            return message
+
+        await self.app(scope, receive_up_to_limit, send)
+
+
+app.add_middleware(IngestGuard)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -161,13 +212,12 @@ def _validate_events(raw_events: list[Any]) -> tuple[list[RawEvent], list[dict[s
     return valid, rejected
 
 
-@app.post("/ingest")
-async def ingest(batch: IngestBatch, x_ingest_token: str | None = Header(default=None)) -> dict[str, Any]:
+# IngestGuard enforces the token; declaring it here documents it in the API schema.
+@app.post("/ingest", dependencies=[Security(APIKeyHeader(name="X-Ingest-Token", auto_error=False))])
+async def ingest(batch: IngestBatch) -> dict[str, Any]:
     """Receives parsed telemetry batches from the Java ingestion service.
     While batches keep arriving, the built-in simulator stays paused. One bad event
     doesn't cost the rest of its batch: it is counted in `rejected`."""
-    if not _token_ok(INGEST_TOKEN, x_ingest_token):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or missing X-Ingest-Token")
     events, rejected = _validate_events(batch.events)
     if rejected and not events:
         raise HTTPException(422, {"message": "every event was rejected", "errors": rejected[:MAX_REPORTED_ERRORS]})
@@ -198,48 +248,61 @@ async def ws_chat(websocket: WebSocket) -> None:
     if not _token_ok(WS_TOKEN, websocket.query_params.get("token")):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
+    address = _client_ip(websocket)
+    if not manager.reserve(address):  # before a session exists, so a flood costs nothing more
+        print("[WS] Refused a connection: too many are open.")
+        await websocket.close(code=status.WS_1013_TRY_AGAIN_LATER)
+        return
+    try:
+        await _serve_visitor(websocket, address)
+    finally:
+        manager.release(address)
+
+
+async def _serve_visitor(websocket: WebSocket, address: str | None) -> None:
     # The browser keeps a client id in localStorage, so a reload resumes the same
     # private session; anything malformed gets a fresh one.
     client_id = session.normalize_client_id(websocket.query_params.get("client"))
     visitor = session.get_or_create(client_id)
-    session_id = await manager.connect(websocket, client_id)
     visitor.connections += 1
-    visitor.client_ip = _client_ip(websocket)
-    print(f"[WS] Client connected: {session_id} (session {client_id[:8]})")
-
-    # Send welcome message
-    with session.use_session(visitor):
-        await manager.send_personal(websocket, {
-            "type": "chat",
-            "role": "agent",
-            "content": "🛡️ Q-Guardian OS online. I'm your AI Security Operations assistant. Ask me to show live traffic, analyze threats, or mitigate attacks.",
-        })
-        await manager.send_personal(websocket, {"type": "agent_mode", **(visitor.agent_mode or llm_orchestrator.LAST_MODE)})
-        # A reload or reconnect picks up the open case, containment rules and simulation.
-        if state := session_state():
-            await manager.send_personal(websocket, state)
-
+    visitor.client_ip = address
+    session_id = ""
     try:
+        session_id = await manager.connect(websocket, client_id)
+        print(f"[WS] Client connected: {session_id} (session {client_id[:8]})")
+
+        # Send welcome message
+        with session.use_session(visitor):
+            await manager.send_personal(websocket, {
+                "type": "chat",
+                "role": "agent",
+                "content": "🛡️ Q-Guardian OS online. I'm your AI Security Operations assistant. Ask me to show live traffic, analyze threats, or mitigate attacks.",
+            })
+            await manager.send_personal(websocket, {"type": "agent_mode", **(visitor.agent_mode or llm_orchestrator.LAST_MODE)})
+            # A reload or reconnect picks up the open case, containment rules and simulation.
+            if state := session_state():
+                await manager.send_personal(websocket, state)
+
         while True:
             try:
-                data = await websocket.receive_json()
+                message = await websocket.receive_json()
             except (json.JSONDecodeError, KeyError, UnicodeDecodeError):
-                data = None  # not JSON, or a binary frame
+                message = None  # not JSON, or a binary frame
             visitor.last_seen = time.time()
             with session.use_session(visitor):
                 try:
-                    await handle_ws_message(manager, websocket, session_id, data)
+                    await handle_ws_message(manager, websocket, session_id, message)
                 except WebSocketDisconnect:
                     raise
                 except Exception as e:
                     # One bad message must not cost the visitor their connection.
-                    print(f"[WS] Error for {session_id}: {type(e).__name__}: {e}")
+                    print(f"[WS] Error for {session_id}: {error_name(e)}")
                     await manager.send_error(websocket, "Something went wrong handling that. Please try again.",
-                                             request_id_of(data))
+                                             request_id_of(message))
     except WebSocketDisconnect:
         pass
     except Exception as e:
-        print(f"[WS] Connection error for {session_id}: {type(e).__name__}: {e}")
+        print(f"[WS] Connection error for {session_id}: {error_name(e)}")
     finally:
         manager.disconnect(session_id)
         visitor.connections -= 1

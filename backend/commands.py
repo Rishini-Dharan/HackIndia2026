@@ -18,7 +18,7 @@ from models import parse_ips
 from panels import comparison_panel, report_panel, show_panel, source_panel, widget
 from session import current_session
 from verdicts import classify_verdict
-from workspace import finish, has_case, restore_latest_investigation, show_case, start_saving_case
+from workspace import finish, has_case, restore_latest_investigation, show_case, start_saving_case, temporary_storage_note
 
 _LEAD_IN = r"^\s*(?:(?:please|ok|okay|yes|yeah|no|confirmed|actually|hey)\b[\s,.:!]*)*"
 _POLITE = r"(?:(?:can|could|would|will) you\s+(?:please\s+)?)?"
@@ -54,6 +54,7 @@ async def close_as_false_positive(manager: ConnectionManager, websocket: WebSock
     minutes = anomaly_simulator.DISMISS_SECONDS // 60
     visitor.case_status = "false_positive"
     visitor.dismissed[source] = time.time()
+    visitor.false_positives.add(source)
     visitor.actions_taken.append(f"Closed as a false positive by the operator at {clock()}.")
     original = [e for e in visitor.last_evidence if not e.startswith("Operator verdict")]
     visitor.last_evidence = [f"Operator verdict: \"{operator_text[:200]}\"", *original]
@@ -79,7 +80,7 @@ async def close_as_false_positive(manager: ConnectionManager, websocket: WebSock
         f"This is your verdict; I did not verify it independently. Alerts from `{source}` are paused for "
         f"{minutes} minutes, and every other source still alerts."
         + (f"\n\n`{source}` is still contained. Unblock it from the topology map if it should have access." if still_blocked else "")
-        + ("" if saved else "\n\n⚠️ The verdict could not be saved to memory, so a restart would lose it.")))
+        + (temporary_storage_note() if saved else "\n\n⚠️ The verdict could not be saved to memory, so a restart would lose it.")))
     await anomaly_simulator.open_next_pending_case(manager)
 
 
