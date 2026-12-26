@@ -155,7 +155,8 @@ def test_keyword_planner_puts_containment_before_the_attack_map(text):
     assert [m["component"] for m in replies if m["type"] == "widget"] == ["MitigationAction"]
 
 
-@pytest.mark.parametrize("text", ["show the firewall block rules", "show the block list", "list active blocks"])
+@pytest.mark.parametrize("text", ["show the firewall block rules", "show the block list", "list active blocks", "show blocked IPs",
+                                  "which IPs are blocked?", "is anything isolated?", "unblock 8.8.4.4"])
 def test_keyword_planner_shows_rules_instead_of_containment(text):
     replies = asyncio.run(scripted_route(text))
     assert [m["component"] for m in replies if m["type"] == "widget"] == ["DynamicDashboard"]

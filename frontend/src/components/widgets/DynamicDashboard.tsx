@@ -16,6 +16,8 @@ interface Column {
 
 interface Row extends Record<string, any> {
   id?: string | number
+  /** The one address this row shows, set by the backend. Its buttons act on it. */
+  _address?: string
 }
 
 interface Action {
@@ -48,12 +50,8 @@ export default function DynamicDashboard({ props }: { props: Record<string, unkn
     initialFields.reduce((acc, f) => ({ ...acc, [f.name]: f.value }), {})
   )
 
-  const handleAction = (actionName: string, row: Row) => {
-    sendAction({
-      action: actionName,
-      rowData: row,
-      timestamp: new Date().toISOString(),
-    })
+  const handleAction = (actionName: string, address: string) => {
+    sendAction({ action: actionName, ips: [address] })
   }
 
   const handleFormSubmit = (e: React.FormEvent) => {
@@ -104,17 +102,17 @@ export default function DynamicDashboard({ props }: { props: Record<string, unkn
                     ))}
                     {actions.length > 0 && (
                       <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
-                        {actions.map((act) => (
+                        {row._address && actions.map((act) => (
                           <button
                             key={act.action}
-                            onClick={() => handleAction(act.action, row)}
+                            onClick={() => handleAction(act.action, row._address!)}
                             className={`px-2 py-1 rounded text-[10px] font-semibold transition-all cursor-pointer ${
                               act.style === 'danger'
                                 ? 'bg-threat/10 border border-threat/30 text-threat hover:bg-threat/20'
                                 : 'bg-cyan/15 border border-cyan/30 text-cyan hover:bg-cyan/25'
                             }`}
                           >
-                            {act.label}
+                            {act.label} {row._address}
                           </button>
                         ))}
                       </td>

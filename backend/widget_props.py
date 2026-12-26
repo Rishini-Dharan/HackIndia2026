@@ -7,11 +7,21 @@ widget expects a list. Everything here is coerced or dropped, never passed throu
 
 from typing import Any
 
+from models import parse_ips
+
 MAX_ITEMS = 50
 MAX_TEXT = 2000
 LAYOUTS = ("cards", "table", "form", "document")
 BLOCK_TYPES = ("title", "section", "paragraph", "keyvalue", "list")
 FIELD_TYPES = ("text", "number", "slider", "toggle")
+
+# The only buttons a table may have. The label comes from here, so a model can't put a
+# harmless name on another action. Each acts on the one address its row shows.
+ROW_ACTIONS = {
+    "isolate_ip": {"action": "isolate_ip", "label": "Block", "style": "danger"},
+    "unblock_ip": {"action": "unblock_ip", "label": "Unblock", "style": "default"},
+}
+ROW_ADDRESS = "_address"  # row key holding that address; rows without it get no buttons
 
 
 def _text(value: Any) -> str:
@@ -76,9 +86,13 @@ def _table(props: dict) -> dict:
             rows.append({_text(k): _text(v) for k, v in row.items()})
         else:
             rows.append({c["key"]: _text(v) for c, v in zip(columns, _items(row))})
-    actions = [{"action": _text(a.get("action")), "label": _text(a.get("label") or a.get("action")),
-                "style": "danger" if a.get("style") == "danger" else "default"}
-               for a in _dicts(props.get("actions")) if a.get("action")]
+    for row in rows:
+        row.pop(ROW_ADDRESS, None)
+        addresses, _ = parse_ips([row.get(c["key"]) for c in columns])
+        if len(addresses) == 1:
+            row[ROW_ADDRESS] = addresses[0]
+    wanted = {_text(a.get("action")) for a in _dicts(props.get("actions"))}
+    actions = [button for name, button in ROW_ACTIONS.items() if name in wanted]
     return {"columns": columns, "rows": rows, "actions": actions}
 
 
