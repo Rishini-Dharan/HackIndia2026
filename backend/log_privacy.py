@@ -18,6 +18,6 @@ class HideQueryStrings(logging.Filter):
         return True
 
 
-def hide_query_strings():
+def hide_query_strings() -> None:
     for name in ("uvicorn.access", "uvicorn.error"):  # HTTP requests, WebSocket connections
         logging.getLogger(name).addFilter(HideQueryStrings())

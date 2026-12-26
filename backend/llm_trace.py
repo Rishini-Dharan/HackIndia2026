@@ -40,16 +40,16 @@ def _otlp_span(provider: str, model: str, started: float, ended: float, usage: d
                                "scopeSpans": [{"scope": {"name": "qguardian.planner"}, "spans": [span]}]}]}
 
 
-def _send(body: dict):
+def _send(body: dict) -> None:
     try:
-        httpx.post(f"{settings.langfuse_host.rstrip('/')}/api/public/otel/v1/traces", json=body, timeout=5,
+        httpx.post(f"{settings.langfuse_host.rstrip('/')}/api/public/otel/v1/traces", json=body, timeout=settings.langfuse_timeout_seconds,
                    auth=(settings.langfuse_public_key, settings.langfuse_secret_key.get_secret_value()),
                    headers={"x-langfuse-ingestion-version": "4"}).raise_for_status()
     except httpx.HTTPError as e:
         print(f"[TRACE] Langfuse export failed: {type(e).__name__}")
 
 
-def record_call(provider: str, model: str, started: float, ended: float, usage: dict | None = None, error: str = ""):
+def record_call(provider: str, model: str, started: float, ended: float, usage: dict | None = None, error: str = "") -> None:
     """`usage` is the provider's OpenAI-style usage block; `error` must not contain message text."""
     usage = usage or {}
     tokens = {"input": int(usage.get("prompt_tokens") or 0), "output": int(usage.get("completion_tokens") or 0)}

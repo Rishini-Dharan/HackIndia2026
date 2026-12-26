@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import anomaly_simulator as sim
+import llm_budget
 import llm_orchestrator as llm
 import llm_trace
 import main
@@ -392,12 +393,12 @@ def test_history_writes_never_hold_up_cases(monkeypatch, slow_memory):
 def test_one_malformed_reply_does_not_cost_the_others(monkeypatch):
     async def mixed(text):
         return [{"type": "chat", "role": "agent", "content": "good"}, {"type": "chat", "role": "agent", "content": None}]
-    monkeypatch.setattr(llm, "_mock_route", mixed)
+    monkeypatch.setattr(llm, "scripted_route", mixed)
     assert texts(Visitor().chat("zzz")) == ["good", "⚠️ Part of this answer was malformed, so I left it out."]
 
 
 def test_a_call_needs_room_for_a_full_answer():
-    assert llm.MIN_TOKENS_FOR_CALL >= settings_module.settings.llm_max_output_tokens + 900
+    assert llm_budget.MIN_TOKENS_FOR_CALL >= settings_module.settings.llm_max_output_tokens + 900
 
 
 def test_latest_case_is_right_when_the_clock_stands_still(monkeypatch):

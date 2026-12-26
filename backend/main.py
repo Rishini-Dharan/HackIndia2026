@@ -6,6 +6,7 @@ Entry point: WebSocket chat, /ingest for the Java ingester, and /health.
 import asyncio
 import json
 import os
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -21,14 +22,14 @@ import hmac
 from ipaddress import ip_address
 from datetime import datetime, timezone
 import time
-from typing import Any
+from typing import Any, cast
 
 from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from fastapi.middleware.cors import CORSMiddleware
 
 from log_privacy import hide_query_strings
-from models import request_id_of
+from models import RawEvent, request_id_of
 from ws_handler import ConnectionManager, handle_ws_message, session_state
 import anomaly_simulator as sim
 import session
@@ -62,7 +63,7 @@ def _token_ok(expected: str, given: str | None) -> bool:
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Startup / shutdown lifecycle."""
     print("[Q-Guardian OS] Backend starting...")
     print(f"[Q-Guardian OS] Planner: {llm_orchestrator.LAST_MODE}")
@@ -96,7 +97,7 @@ app.add_middleware(
 
 
 @app.get("/health")
-async def health():
+async def health() -> dict[str, Any]:
     return {
         "status": "healthy",
         "service": "Q-Guardian OS",
@@ -129,7 +130,7 @@ class IngestEvent(BaseModel):
         if not value:
             return None
         if value.isascii() and value.isdigit():
-            seconds = int(value)
+            seconds: float = int(value)
             if seconds > 100_000_000_000:
                 seconds /= 1000
             try:
@@ -147,12 +148,13 @@ class IngestBatch(BaseModel):
 MAX_REPORTED_ERRORS = 5
 
 
-def _validate_events(raw_events: list) -> tuple[list[dict], list[dict]]:
+def _validate_events(raw_events: list[Any]) -> tuple[list[RawEvent], list[dict[str, Any]]]:
     """Valid events, and the reason each other one was rejected."""
-    valid, rejected = [], []
+    valid: list[RawEvent] = []
+    rejected: list[dict[str, Any]] = []
     for index, raw in enumerate(raw_events):
         try:
-            valid.append(IngestEvent.model_validate(raw).model_dump())
+            valid.append(cast(RawEvent, IngestEvent.model_validate(raw).model_dump()))
         except ValidationError as e:
             first = e.errors()[0]
             rejected.append({"index": index, "field": ".".join(map(str, first["loc"])), "reason": first["msg"]})
@@ -160,7 +162,7 @@ def _validate_events(raw_events: list) -> tuple[list[dict], list[dict]]:
 
 
 @app.post("/ingest")
-async def ingest(batch: IngestBatch, x_ingest_token: str | None = Header(default=None)):
+async def ingest(batch: IngestBatch, x_ingest_token: str | None = Header(default=None)) -> dict[str, Any]:
     """Receives parsed telemetry batches from the Java ingestion service.
     While batches keep arriving, the built-in simulator stays paused. One bad event
     doesn't cost the rest of its batch: it is counted in `rejected`."""
@@ -181,18 +183,18 @@ async def ingest(batch: IngestBatch, x_ingest_token: str | None = Header(default
         with session.use_session(session.get_or_create(client_id)):
             found = 0
             for raw in events:
-                result = await sim.process_event(manager, dict(raw))
+                result = await sim.process_event(manager, raw.copy())
                 found += bool(result.get("is_threat"))
         if client_id == session.DEFAULT_CLIENT_ID:
             threats = found
-    summary = {"accepted": len(events), "threats": threats}
+    summary: dict[str, Any] = {"accepted": len(events), "threats": threats}
     if rejected:
         summary |= {"rejected": len(rejected), "errors": rejected[:MAX_REPORTED_ERRORS]}
     return summary
 
 
 @app.websocket("/ws/chat")
-async def ws_chat(websocket: WebSocket):
+async def ws_chat(websocket: WebSocket) -> None:
     if not _token_ok(WS_TOKEN, websocket.query_params.get("token")):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return

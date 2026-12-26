@@ -1,6 +1,7 @@
 """Q-Guardian OS — routes WebSocket messages to workspace commands, actions or the planner."""
 
 import time
+from typing import Any
 
 from fastapi import WebSocket
 
@@ -13,7 +14,7 @@ from connections import ConnectionManager, agent_message
 from containment import clock, contain
 from llm_orchestrator import plan_investigation
 from models import ChatReply, WidgetReply, parse_ips, parse_replies, request_id_of
-from session import S
+from session import current_session
 from settings import settings
 from workspace import (discard_pending_history, finish, finish_pending_saves, has_case, remember, remember_history,
                        reset_current_workspace)
@@ -23,7 +24,7 @@ __all__ = ["ConnectionManager", "handle_ws_message", "reset_current_workspace", 
 
 def session_state() -> dict | None:
     """What a reconnecting browser needs to show, or None for an untouched session."""
-    visitor = S()
+    visitor = current_session()
     anomaly_simulator.expire_containment()
     if not (has_case() or visitor.blocked_ips or visitor.is_attack_active):
         return None
@@ -35,9 +36,9 @@ def session_state() -> dict | None:
     }
 
 
-async def _dismiss_case(manager, websocket):
+async def _dismiss_case(manager: ConnectionManager, websocket: WebSocket) -> None:
     """Take the case off screen. The saved copy and any containment rules stay."""
-    visitor = S()
+    visitor = current_session()
     if not has_case():
         await manager.broadcast({"type": "workspace_unmount"})
         return
@@ -51,8 +52,8 @@ async def _dismiss_case(manager, websocket):
     await anomaly_simulator.open_next_pending_case(manager)
 
 
-async def _clear_memory(manager, websocket, request_id: str | None):
-    visitor = S()
+async def _clear_memory(manager: ConnectionManager, websocket: WebSocket, request_id: str | None) -> None:
+    visitor = current_session()
     anomaly_simulator.unblock_all()
     anomaly_simulator.set_attack_mode(False)
     for store in (visitor.pending_cases, visitor.dismissed, visitor.acknowledged, visitor.actions_taken,
@@ -70,8 +71,8 @@ async def _clear_memory(manager, websocket, request_id: str | None):
                                             "could **not** be deleted. Please try again.", request_id)
 
 
-async def _handle_action(manager, websocket, session_id: str, payload: dict, request_id: str | None):
-    visitor = S()
+async def _handle_action(manager: ConnectionManager, websocket: WebSocket, session_id: str, payload: dict, request_id: str | None) -> None:
+    visitor = current_session()
     action = payload.get("action")
 
     if action == "isolate_ip":
@@ -150,14 +151,14 @@ async def _handle_action(manager, websocket, session_id: str, payload: dict, req
                                  request_id)
 
 
-async def _answer_with_planner(manager, websocket, session_id: str, user_text: str):
+async def _answer_with_planner(manager: ConnectionManager, websocket: WebSocket, session_id: str, user_text: str) -> None:
     remember_history(text=f"User asked: {user_text}", category="chat_history",
                      metadata={"session_id": session_id, "speaker": "user"})
 
     replies = parse_replies(await plan_investigation(user_text))
     for reply in replies:
         await manager.send_personal(websocket, reply.model_dump())
-    await manager.send_personal(websocket, {"type": "agent_mode", **(S().agent_mode or llm_orchestrator.LAST_MODE)})
+    await manager.send_personal(websocket, {"type": "agent_mode", **(current_session().agent_mode or llm_orchestrator.LAST_MODE)})
 
     for reply in replies:
         if isinstance(reply, ChatReply):
@@ -170,7 +171,7 @@ async def _answer_with_planner(manager, websocket, session_id: str, user_text: s
         remember_history(text=text, category=category, metadata={"session_id": session_id, **extra})
 
 
-async def handle_ws_message(manager: ConnectionManager, websocket: WebSocket, session_id: str, data):
+async def handle_ws_message(manager: ConnectionManager, websocket: WebSocket, session_id: str, data: Any) -> None:
     """
     Route incoming WebSocket messages by type.
 
@@ -186,7 +187,7 @@ async def handle_ws_message(manager: ConnectionManager, websocket: WebSocket, se
         payload, request_id = data.get("payload"), request_id_of(data)
         if not isinstance(payload, dict):
             await manager.send_error(websocket, "That action was malformed.")
-        elif not session.allow_action(S()):
+        elif not session.allow_action(current_session()):
             await manager.send_error(websocket, "Too many actions in a minute. Try again shortly.", request_id)
         else:
             await _handle_action(manager, websocket, session_id, payload, request_id)
@@ -208,7 +209,7 @@ async def handle_ws_message(manager: ConnectionManager, websocket: WebSocket, se
         return
 
     # Before anything reads or writes memory, changes a case or calls the LLM.
-    if not session.allow_chat(S()):
+    if not session.allow_chat(current_session()):
         await manager.send_personal(websocket, agent_message(
             f"⏳ You're sending messages quickly. To keep the shared demo responsive, "
             f"each visitor gets {session.CHATS_PER_MINUTE} messages a minute. Try again shortly."))

@@ -1,0 +1,4 @@
+# Test and type-check tools, on top of the runtime dependencies
+-r requirements.txt
+pytest==9.2.0
+mypy==2.5.0

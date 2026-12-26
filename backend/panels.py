@@ -2,20 +2,24 @@
 
 import uuid
 from datetime import datetime, timezone
+from typing import Any
 
-from connections import agent_message
-from session import S
+from fastapi import WebSocket
+
+from connections import ConnectionManager, agent_message
+from models import ClassifiedEvent, WidgetSpec
+from session import current_session
 from workspace import has_case, show_case
 
 
-def widget(component: str, widget_id: str, **props) -> dict:
+def widget(component: str, widget_id: str, **props: Any) -> WidgetSpec:
     return {"component": component, "id": widget_id, "props": props}
 
 
-async def show_panel(manager, websocket, panel: dict, text: str):
+async def show_panel(manager: ConnectionManager, websocket: WebSocket, panel: WidgetSpec, text: str) -> None:
     """Add a panel to the open case, or post it in the chat when no case is open."""
     if has_case():
-        layout = S().current_workspace.setdefault("layout", [])
+        layout = current_session().current_workspace.setdefault("layout", [])
         layout[:] = [w for w in layout if w["id"] != panel["id"]] + [panel]
         await manager.send_personal(websocket, agent_message(text))
         await show_case(manager, websocket)
@@ -25,15 +29,15 @@ async def show_panel(manager, websocket, panel: dict, text: str):
                                                 "id": f"{panel['id']}-{uuid.uuid4().hex[:6]}"})
 
 
-def comparison_panel() -> dict:
+def comparison_panel() -> WidgetSpec:
     """Flagged source against everything else in the recent telemetry window."""
-    visitor = S()
-    events = [ev for _, ev in visitor.recent_events]
-    flagged = [ev for ev in events if ev["src_ip"] == visitor.attacker_ip] if has_case() else [ev for ev in events if ev["is_threat"]]
-    flagged_ids = {id(ev) for ev in flagged}
-    others = [ev for ev in events if id(ev) not in flagged_ids]
+    visitor = current_session()
+    events = [event for _, event in visitor.recent_events]
+    flagged = [event for event in events if event["src_ip"] == visitor.attacker_ip] if has_case() else [event for event in events if event["is_threat"]]
+    flagged_ids = {id(event) for event in flagged}
+    others = [event for event in events if id(event) not in flagged_ids]
 
-    def average(group):
+    def average(group: list[ClassifiedEvent]) -> str:
         return f"{sum(e['bytes'] for e in group) / len(group):,.0f} B/event" if group else "no events"
 
     who = visitor.attacker_ip if has_case() else "Flagged traffic"
@@ -54,9 +58,9 @@ def comparison_panel() -> dict:
 STATUS_TEXT = {"active": "Active, not contained", "neutralized": "Contained", "false_positive": "Closed as a false positive"}
 
 
-def report_panel() -> dict:
+def report_panel() -> WidgetSpec:
     """Incident report from what this session actually detected and did."""
-    visitor = S()
+    visitor = current_session()
     actions = visitor.actions_taken or ["No containment action has been taken."]
     if has_case():
         title = f"INCIDENT REPORT: {visitor.case_id}"
@@ -88,13 +92,13 @@ def report_panel() -> dict:
                    layoutType="document", blocks=blocks)
 
 
-def source_panel(ip: str) -> dict:
-    events = [ev for _, ev in S().recent_events if ip in (ev["src_ip"], ev["dst_ip"])]
-    rows = [{"ts": ev["ts"][11:19], "src": ev["src_ip"], "dst": f"{ev['dst_ip']}:{ev['port']}", "bytes": f"{ev['bytes']:,}",
-             "verdict": f"{ev['attack_type']} ({ev['score']})" if ev["is_threat"] else "normal"}
-            for ev in events[-15:]][::-1]
+def source_panel(ip: str) -> WidgetSpec:
+    events = [event for _, event in current_session().recent_events if ip in (event["src_ip"], event["dst_ip"])]
+    rows = [{"ts": event["ts"][11:19], "src": event["src_ip"], "dst": f"{event['dst_ip']}:{event['port']}", "bytes": f"{event['bytes']:,}",
+             "verdict": f"{event['attack_type']} ({event['score']})" if event["is_threat"] else "normal"}
+            for event in events[-15:]][::-1]
     return widget("DynamicDashboard", f"source-{ip}", title=f"Activity for {ip}",
-                   description=f"{len(events)} recent events, {sum(ev['is_threat'] for ev in events)} flagged",
+                   description=f"{len(events)} recent events, {sum(event['is_threat'] for event in events)} flagged",
                    layoutType="table",
                    columns=[{"key": "ts", "label": "Time (UTC)"}, {"key": "src", "label": "Source"},
                             {"key": "dst", "label": "Destination"}, {"key": "bytes", "label": "Bytes"},

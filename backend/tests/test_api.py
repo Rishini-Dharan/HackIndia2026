@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 
 import anomaly_simulator as sim
-from session import S
+from session import current_session
 import main
 
 
@@ -14,8 +14,8 @@ def test_health_reports_planner_and_source():
 
 
 def test_ingest_classifies_and_streams_to_websocket():
-    S().case_status = ""
-    S().blocked_ips.clear()
+    current_session().case_status = ""
+    current_session().blocked_ips.clear()
     with TestClient(main.app) as client:
         with client.websocket_connect("/ws/chat") as ws:
             assert ws.receive_json()["type"] == "chat"
@@ -46,7 +46,7 @@ def test_ingest_rejects_bad_events():
 
 
 def test_blocked_source_is_dropped():
-    S().blocked_ips.add("45.33.12.99")
+    current_session().blocked_ips.add("45.33.12.99")
     try:
         with TestClient(main.app) as client:
             r = client.post("/ingest", json={"events": [
@@ -54,7 +54,7 @@ def test_blocked_source_is_dropped():
             ]})
         assert r.json()["threats"] == 0
     finally:
-        S().blocked_ips.clear()
+        current_session().blocked_ips.clear()
 
 
 def test_ingest_requires_token_when_configured(monkeypatch):
@@ -86,11 +86,11 @@ def _scan_batch(src):
 
 def test_live_detection_retargets_workspace_to_real_attacker():
     import ws_handler
-    S().case_status = ""
-    S().blocked_ips.clear()
+    current_session().case_status = ""
+    current_session().blocked_ips.clear()
     with TestClient(main.app) as client:
         client.post("/ingest", json=_scan_batch("198.51.100.7"))
-    ws = S().current_workspace
+    ws = current_session().current_workspace
     text = str(ws)
     assert ws["threatType"] == "PortScan"
     assert "198.51.100.7" in ws["hypothesis"]
@@ -188,13 +188,13 @@ def test_visitors_are_isolated():
 
 def test_live_case_id_replaces_template_id_everywhere():
     import ws_handler
-    S().case_status = ""
-    S().blocked_ips.clear()
+    current_session().case_status = ""
+    current_session().blocked_ips.clear()
     with TestClient(main.app) as client:
         with client.websocket_connect("/ws/chat") as ws:
             ws.receive_json(); ws.receive_json()
             client.post("/ingest", json=_scan_batch("198.51.100.77"))
-            case_id = S().case_id
+            case_id = current_session().case_id
             assert case_id != "INV-412"
             ws.send_json({"type": "action", "payload": {"action": "isolate_ip", "ips": ["198.51.100.77"], "strategy": "block"}})
             msgs = []
@@ -211,34 +211,34 @@ def test_live_case_id_replaces_template_id_everywhere():
 
 
 def test_topology_uses_only_real_detections():
-    import llm_orchestrator as llm
-    S().recent_events.clear()
-    S().blocked_ips.clear()
+    import planner_tools
+    current_session().recent_events.clear()
+    current_session().blocked_ips.clear()
     empty = sim.build_topology()
     assert not [n for n in empty["nodes"] if n["type"] == "attacker"]
     assert "No active threats" in empty["summary"]
 
-    S().case_status = "active"  # keep this test from opening a workspace
+    current_session().case_status = "active"  # keep this test from opening a workspace
     with TestClient(main.app) as client:
         client.post("/ingest", json=_scan_batch("198.51.100.90"))
     topo = sim.build_topology()
     attackers = [n["id"] for n in topo["nodes"] if n["type"] == "attacker"]
     assert attackers == ["198.51.100.90"]
     assert all(e["source"] == "198.51.100.90" and e["attackType"] == "PortScan" for e in topo["edges"])
-    assert llm._live_threat_ips("block them") == ["198.51.100.90"]
-    assert llm._live_threat_ips("block 203.0.113.5", ["203.0.113.5", "1.2.3.4"]) == ["203.0.113.5"]
+    assert planner_tools.live_threat_ips("block them") == ["198.51.100.90"]
+    assert planner_tools.live_threat_ips("block 203.0.113.5") == ["203.0.113.5"]
 
-    S().blocked_ips.add("198.51.100.90")
+    current_session().blocked_ips.add("198.51.100.90")
     assert not [n for n in sim.build_topology()["nodes"] if n["type"] == "attacker"]
-    S().blocked_ips.clear()
-    S().case_status = ""
+    current_session().blocked_ips.clear()
+    current_session().case_status = ""
 
 
 def test_llm_proposed_topology_nodes_are_replaced(monkeypatch):
     import asyncio
     import json as _json
     import llm_orchestrator as llm
-    S().recent_events.clear()
+    current_session().recent_events.clear()
 
     class FakeResp:
         headers = {}
@@ -264,13 +264,13 @@ def test_llm_proposed_topology_nodes_are_replaced(monkeypatch):
 
 def test_topology_clean_hosts_are_lan_addresses_only():
     import time as _t
-    S().recent_events.clear()
+    current_session().recent_events.clear()
     for src in ("192.168.1.5", "10.0.1.7", "172.16.5.9", "203.0.113.230", "8.8.8.8"):
-        S().recent_events.append((_t.time(), {"src_ip": src, "dst_ip": "198.51.100.1", "is_threat": False,
+        current_session().recent_events.append((_t.time(), {"src_ip": src, "dst_ip": "198.51.100.1", "is_threat": False,
                                               "bytes": 100, "attack_type": None, "score": 0.0}))
     clean = {n["id"] for n in sim.build_topology()["nodes"] if n["type"] == "clean"}
     assert clean == {"192.168.1.5", "10.0.1.7", "172.16.5.9"}
-    S().recent_events.clear()
+    current_session().recent_events.clear()
 
 
 def test_per_visitor_chat_limit():
@@ -313,19 +313,19 @@ def test_replayed_normal_traffic_never_opens_a_case():
 
 def test_lone_false_positive_is_not_an_attacker_on_the_map():
     import time as _t
-    S().recent_events.clear()
-    S().blocked_ips.clear()
+    current_session().recent_events.clear()
+    current_session().blocked_ips.clear()
     now = _t.time()
     lone = {"src_ip": "192.168.2.238", "dst_ip": "104.26.10.145", "is_threat": True,
             "bytes": 100, "attack_type": "DDoS", "score": 0.97}
-    S().recent_events.append((now, lone))
+    current_session().recent_events.append((now, lone))
     assert not [n for n in sim.build_topology()["nodes"] if n["type"] == "attacker"]
     assert sim.active_attackers() == []
     for _ in range(sim.ALERT_MIN_DETECTIONS):
-        S().recent_events.append((now, {**lone, "src_ip": "45.33.12.99", "attack_type": "Exploit"}))
+        current_session().recent_events.append((now, {**lone, "src_ip": "45.33.12.99", "attack_type": "Exploit"}))
     assert [n["id"] for n in sim.build_topology()["nodes"] if n["type"] == "attacker"] == ["45.33.12.99"]
     assert sim.active_attackers() == ["45.33.12.99"]
-    S().recent_events.clear()
+    current_session().recent_events.clear()
 
 
 def test_case_widgets_name_the_detected_attack():
@@ -334,9 +334,9 @@ def test_case_widgets_name_the_detected_attack():
                                         "protocol": "TCP", "bytes": 500, "attack_type": "Exploit",
                                         "score": 0.99, "detector": "model:unsw-nb15-gbm",
                                         "severity": "critical", "ts": "now", "mitre": None})
-    text = str(S().current_workspace)
+    text = str(current_session().current_workspace)
     assert "Ransomware" not in text
-    containment = next(w for w in S().current_workspace["layout"] if w["component"] == "MitigationAction")
+    containment = next(w for w in current_session().current_workspace["layout"] if w["component"] == "MitigationAction")
     assert containment["props"]["attackType"] == "Exploit"
     ws_handler.reset_current_workspace()
 
