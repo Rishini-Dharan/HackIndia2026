@@ -54,6 +54,7 @@ async def close_as_false_positive(manager: ConnectionManager, websocket: WebSock
     minutes = anomaly_simulator.DISMISS_SECONDS // 60
     visitor.case_status = "false_positive"
     visitor.dismissed[source] = time.time()
+    visitor.false_positives.add(source)
     visitor.actions_taken.append(f"Closed as a false positive by the operator at {clock()}.")
     original = [e for e in visitor.last_evidence if not e.startswith("Operator verdict")]
     visitor.last_evidence = [f"Operator verdict: \"{operator_text[:200]}\"", *original]

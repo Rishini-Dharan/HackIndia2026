@@ -61,6 +61,7 @@ class Session:
     actions_taken: list = field(default_factory=list)
     pending_cases: dict[str, tuple[float, ClassifiedEvent]] = field(default_factory=dict)  # src ip -> (time, event), seen while another case is open
     dismissed: dict = field(default_factory=dict)  # src ip -> time the operator dismissed it
+    false_positives: set = field(default_factory=set)  # dismissed sources the operator judged legitimate
     acknowledged: set = field(default_factory=set)  # incident ids
     pending_saves: set = field(default_factory=set)  # memory writes still running
     pending_history: set = field(default_factory=set)  # low-priority writes still queued or running

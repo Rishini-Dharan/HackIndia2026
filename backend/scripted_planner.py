@@ -439,12 +439,13 @@ def _greets(text: str) -> bool:
 # match inside words too, and are compared with the lower-cased message.
 INTENTS: list[tuple[Callable[[str], bool], Callable[[str], Awaitable[list[PlannerMessage]]]]] = [
     # First, because these requests usually name the attack or the traffic too.
-    (_mentions("mitigate", "block", "isolate", "quarantine"), _mitigation),
+    (_mentions("block rule", "block rules", "block list", "blocklist", "active blocks"), _firewall_rules),
+    (_mentions("mitigate", "block", "isolate", "quarantine", "rate-limit", "rate limit"), _mitigation),
     (_mentions("traffic", "monitor", "live", "stream", "packets", "bandwidth", "network"), _traffic),
     (_mentions("threat", "topology", "blast", "attack", "map", "graph", "radius", "analyze", "analyse"), _topology),
     (_mentions("dashboard", "overview", "status"), _overview),
     (_mentions("triage", "summary", "board", "active threats", "incidents", "list"), _triage),
-    (_mentions("rule", "firewall", "blocked", "active blocks"), _firewall_rules),
+    (_mentions("rule", "firewall", "blocked"), _firewall_rules),
     (_mentions("process", "system", "load", "cpu"), _backend_health),
     (_mentions("resume", "cv", "profile", "creator"), _operator_profile),
     (_mentions("continue", "saved cases", "case", "investigation"), _saved_cases),

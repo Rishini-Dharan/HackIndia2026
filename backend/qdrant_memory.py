@@ -111,8 +111,10 @@ else:
 # Close explicitly; the client's __del__ runs too late at interpreter shutdown and errors.
 atexit.register(lambda: qdrant_client.close())
 
+COLLECTION_READY = False
 try:
     _prepare_collection(qdrant_client)
+    COLLECTION_READY = True
 except Exception as e:
     print(f"[QDRANT] Warning initializing collection: {error_name(e)}")
 
@@ -131,7 +133,7 @@ def storage_is_temporary() -> bool:
 def reconnect_to_cloud() -> None:
     """Move what was saved during the outage to the cloud and switch to it. Raises when the
     cloud is still unreachable. Holding the lock keeps new saves from missing the copy."""
-    global qdrant_client, STORE, _LOCK
+    global qdrant_client, STORE, _LOCK, COLLECTION_READY
     cloud = _connect_to_cloud()
     _prepare_collection(cloud)
     with _LOCK:
@@ -143,19 +145,27 @@ def reconnect_to_cloud() -> None:
                     PointStruct(id=p.id, vector=cast(Any, p.vector), payload=p.payload or {}) for p in points])
             if offset is None:
                 break
-        qdrant_client, STORE, _LOCK = cloud, "qdrant-cloud", nullcontext()
+        qdrant_client, STORE, _LOCK, COLLECTION_READY = cloud, "qdrant-cloud", nullcontext(), True
     temporary.close()
     print("[QDRANT] Qdrant Cloud is back; saves made during the outage were copied to it.")
 
 
+def _finish_preparing() -> None:
+    """The cloud answered at startup but setting up the collection failed. Stay on the cloud:
+    without an index only some reads fail, which is better than losing every save."""
+    global COLLECTION_READY
+    _prepare_collection(qdrant_client)
+    COLLECTION_READY = True
+
+
 async def keep_trying_cloud() -> None:
-    """Background task: does nothing unless the server started without its cloud store."""
-    while storage_is_temporary():
+    """Background task: finishes the cloud setup when it didn't complete at startup."""
+    while CLOUD_CONFIGURED and (storage_is_temporary() or not COLLECTION_READY):
         await asyncio.sleep(settings.qdrant_retry_seconds)
         try:
-            await asyncio.to_thread(reconnect_to_cloud)
+            await asyncio.to_thread(reconnect_to_cloud if storage_is_temporary() else _finish_preparing)
         except Exception as e:
-            print(f"[QDRANT] Cloud still unreachable: {error_name(e)}")
+            print(f"[QDRANT] Cloud setup still failing: {error_name(e)}")
 
 
 def submit(fn: Callable[..., T], *args: Any, **kwargs: Any) -> Future[T]:

@@ -56,7 +56,7 @@ Data: UNSW-NB15 (N. Moustafa and J. Slay, *UNSW-NB15: a comprehensive data set f
 
 | Planner | Main set (20) | Held-out (12) |
 |---|---|---|
-| Scripted keyword planner | 16/20 | 6/12 |
+| Scripted keyword planner | 17/20 | 6/12 |
 | `openai/gpt-oss-120b`, original prompt | **20/20** (two runs) | **12/12** |
 | `openai/gpt-oss-120b`, current planner (live), 2026-12-26 | **20/20** | 11/12 + 1 malformed tool call |
 | `openai/gpt-oss-120b`, shorter prompt, before the changes below | 19/20 + 1 malformed tool call | **12/12** |

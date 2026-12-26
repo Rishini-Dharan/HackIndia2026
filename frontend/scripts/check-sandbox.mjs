@@ -44,7 +44,14 @@ for (const stage of ['attack', 'triage', 'comparison', 'block', 'false_positive'
   fire(1500)
   assert.ok(state().activeWorkspace, `the case is still open after "${stage}"`)
   assert.doesNotMatch(state().messages.at(-1).content, /no open case/, `"${stage}" found the case`)
-  if (stage === 'triage') assert.ok(state().mountedWidgets.some(w => w.component === 'IncidentTriageBoard'))
+  if (stage === 'triage') {
+    const board = state().mountedWidgets.find(w => w.component === 'IncidentTriageBoard')
+    assert.ok(board)
+    state().dismissWidget(board.id)
+  }
+  if (stage === 'comparison') {
+    assert.ok(!state().mountedWidgets.some(w => w.component === 'IncidentTriageBoard'), 'a closed widget stays closed')
+  }
 }
 
 state().triggerDemoStage('attack')

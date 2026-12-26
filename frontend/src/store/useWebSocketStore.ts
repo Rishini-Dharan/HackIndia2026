@@ -623,8 +623,11 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
     },
 
     dismissWidget: (widgetId: string) => {
-      const { mountedWidgets, socket, isMockMode } = get()
+      const { mountedWidgets, socket, isMockMode, activeWorkspace } = get()
       set({
+        // The backend keeps its own copy of the case; the sandbox has only this one.
+        ...(isMockMode && activeWorkspace
+          ? { activeWorkspace: { ...activeWorkspace, layout: activeWorkspace.layout.filter(w => w.id !== widgetId) } } : {}),
         mountedWidgets: mountedWidgets.filter(w => w.id !== widgetId),
         messages: withoutWidget(get().messages, widgetId),
       })

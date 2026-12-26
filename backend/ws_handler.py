@@ -56,7 +56,7 @@ async def _clear_memory(manager: ConnectionManager, websocket: WebSocket, reques
     visitor = current_session()
     anomaly_simulator.unblock_all()
     anomaly_simulator.set_attack_mode(False)
-    for store in (visitor.pending_cases, visitor.dismissed, visitor.acknowledged, visitor.actions_taken,
+    for store in (visitor.pending_cases, visitor.dismissed, visitor.false_positives, visitor.acknowledged, visitor.actions_taken,
                   visitor.detections_by_src, visitor.recent_events, visitor.recent_detections):
         store.clear()
     reset_current_workspace()

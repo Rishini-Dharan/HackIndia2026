@@ -255,7 +255,18 @@ def unblock_ips(ips: list[str]) -> list[str]:
         visitor.blocked_ips.discard(ip)
         visitor.containment.pop(ip, None)
         visitor.detections_by_src.pop(ip, None)  # needs fresh detections before it alerts again
+    if removed:
+        kept = [(t, event) for t, event in visitor.recent_detections if event["src_ip"] not in removed]
+        visitor.recent_detections.clear()
+        visitor.recent_detections.extend(kept)
     return removed
+
+
+def _judged_legitimate(src: str) -> bool:
+    """Closed as a false positive, and its alerts are still paused. A case that was only
+    dismissed doesn't count: its source stays on the map and in triage."""
+    visitor = current_session()
+    return src in visitor.false_positives and time.time() - visitor.dismissed.get(src, 0) < DISMISS_SECONDS
 
 
 def unblock_all() -> None:
@@ -329,7 +340,7 @@ def active_attackers(window_s: float = TOPOLOGY_WINDOW_SECONDS) -> list[str]:
         if event["src_ip"] not in current_session().blocked_ips:
             counts[event["src_ip"]] += 1
             seen.setdefault(event["src_ip"], None)
-    return [ip for ip in seen if counts[ip] >= ALERT_MIN_DETECTIONS]
+    return [ip for ip in seen if counts[ip] >= ALERT_MIN_DETECTIONS and not _judged_legitimate(ip)]
 
 
 def build_topology(window_s: float = TOPOLOGY_WINDOW_SECONDS) -> dict:
@@ -344,7 +355,7 @@ def build_topology(window_s: float = TOPOLOGY_WINDOW_SECONDS) -> dict:
     detected = [event for t, event in current_session().recent_detections if t >= cutoff]
     detections = Counter(event["src_ip"] for event in detected)
     threats = [event for event in detected if event["src_ip"] not in current_session().blocked_ips
-               and detections[event["src_ip"]] >= ALERT_MIN_DETECTIONS]
+               and detections[event["src_ip"]] >= ALERT_MIN_DETECTIONS and not _judged_legitimate(event["src_ip"])]
 
     pairs: dict[tuple, dict] = {}
     for event in threats:
@@ -405,7 +416,7 @@ def build_incidents() -> list[dict]:
             by_src.setdefault(event["src_ip"], []).append(event)
     incidents = []
     for src, detections in by_src.items():
-        if len(detections) < ALERT_MIN_DETECTIONS:
+        if len(detections) < ALERT_MIN_DETECTIONS or _judged_legitimate(src):
             continue
         inc_id = f"INC-{src}"
         kind = Counter(e["attack_type"] for e in detections).most_common(1)[0][0]
@@ -435,6 +446,7 @@ async def open_case(manager: ConnectionManager, event: ClassifiedEvent) -> None:
     visitor = current_session()
     reset_current_workspace(event)
     visitor.pending_cases.pop(event["src_ip"], None)
+    visitor.false_positives.discard(event["src_ip"])
     case_id = visitor.case_id
     saving = start_saving_case("active", notes="Opened automatically on a critical detection.")
     print(f"[DETECT] {event['attack_type']} from {event['src_ip']} score={event['score']} via {event['detector']}")

@@ -153,3 +153,70 @@ def test_simulation_button_state_comes_from_the_server():
 def test_keyword_planner_puts_containment_before_the_attack_map(text):
     replies = asyncio.run(scripted_route(text))
     assert [m["component"] for m in replies if m["type"] == "widget"] == ["MitigationAction"]
+
+
+@pytest.mark.parametrize("text", ["show the firewall block rules", "show the block list", "list active blocks"])
+def test_keyword_planner_shows_rules_instead_of_containment(text):
+    replies = asyncio.run(scripted_route(text))
+    assert [m["component"] for m in replies if m["type"] == "widget"] == ["DynamicDashboard"]
+
+
+# ── Sources the operator has dealt with ──────────────────────────
+
+def test_false_positive_source_is_not_offered_for_containment():
+    v = Visitor()
+    v.smb("8.8.4.4")
+    v.chat("this is a false positive")
+    v.smb("8.8.4.4")  # still sending while its alerts are paused
+    with session.use_session(v.session):
+        assert sim.active_attackers() == [] and sim.build_incidents() == []
+        assert "No active threats" in sim.build_topology()["summary"]
+        v.session.dismissed["8.8.4.4"] -= sim.DISMISS_SECONDS
+        assert sim.active_attackers() == ["8.8.4.4"], "listed again once the pause ends"
+
+
+def test_dismissed_case_keeps_its_attacker_in_triage():
+    v = Visitor()
+    v.smb("8.8.4.4")
+    v.act("dismiss_case")
+    with session.use_session(v.session):
+        assert [i["sourceIp"] for i in sim.build_incidents()] == ["8.8.4.4"]
+
+
+def test_unblocked_source_needs_new_detections():
+    v = Visitor()
+    v.smb("8.8.4.4")
+    v.smb("1.1.1.1")
+    v.act("isolate_ip", ips=["8.8.4.4"], strategy="block")
+    v.act("unblock_ip", ips=["8.8.4.4"])
+    with session.use_session(v.session):
+        assert sim.active_attackers() == ["1.1.1.1"]
+
+
+def test_planner_sees_only_the_newest_save_of_a_case():
+    saves = [{"case_id": "INV-1", "timestamp": "2026-01-01", "text": "active"}, {"text": "blocked it"},
+             {"case_id": "INV-1", "timestamp": "2026-01-02", "text": "neutralized"}, {"text": "form"}, {"text": "extra"}]
+    assert [m["text"] for m in llm._newest_per_case(saves, 3)] == ["neutralized", "blocked it", "form"]
+
+
+@pytest.mark.parametrize("address, network", [
+    ("2001:db8:0:1::1", "2001:db8:0:1::/64"), ("2001:db8:0:1:ffff::9", "2001:db8:0:1::/64"),
+    ("::ffff:1.2.3.4", "1.2.3.4"), ("1.2.3.4", "1.2.3.4"), ("testclient", "testclient"), (None, None)])
+def test_ipv6_visitors_are_limited_by_network(address, network):
+    assert main._network_of(address) == network
+
+
+def test_collection_setup_is_retried_without_leaving_the_cloud(monkeypatch):
+    attempts = []
+
+    def prepare(client):
+        attempts.append(client)
+        if len(attempts) == 1:
+            raise ConnectionError
+    monkeypatch.setattr(qdrant_memory, "CLOUD_CONFIGURED", True)
+    monkeypatch.setattr(qdrant_memory, "STORE", "qdrant-cloud")
+    monkeypatch.setattr(qdrant_memory, "COLLECTION_READY", False)
+    monkeypatch.setattr(qdrant_memory, "_prepare_collection", prepare)
+    monkeypatch.setattr(qdrant_memory, "settings", settings.model_copy(update={"qdrant_retry_seconds": 0.01}))
+    asyncio.run(asyncio.wait_for(qdrant_memory.keep_trying_cloud(), 5))
+    assert len(attempts) == 2 and qdrant_memory.COLLECTION_READY

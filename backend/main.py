@@ -19,7 +19,7 @@ if _env_path.exists() and not os.getenv("QG_SKIP_DOTENV"):  # tests set this so 
     print(f"[CONFIG] Loaded env from {_env_path}")
 
 import hmac
-from ipaddress import ip_address
+from ipaddress import IPv4Address, ip_address, ip_network
 from datetime import datetime, timezone
 import time
 from typing import Any, cast
@@ -53,14 +53,25 @@ WS_TOKEN = os.getenv("QG_WS_TOKEN", "")
 CLIENT_IP_HEADER = os.getenv("QG_CLIENT_IP_HEADER", "")
 
 
+def _network_of(address: str | None) -> str | None:
+    """What counts as one address for the limits. An IPv6 user has a whole /64 to pick from."""
+    try:
+        ip = ip_address((address or "").strip())
+    except ValueError:
+        return address
+    if isinstance(ip, IPv4Address):
+        return str(ip)
+    return str(ip.ipv4_mapped or ip_network((ip, 64), strict=False))
+
+
 def _client_ip(websocket: WebSocket) -> str | None:
     """The visitor's address for rate limiting, or None when only a proxy's is known
     (limiting on that would throttle every visitor together)."""
     if CLIENT_IP_HEADER:
-        return websocket.headers.get(CLIENT_IP_HEADER)
+        return _network_of(websocket.headers.get(CLIENT_IP_HEADER))
     if "x-forwarded-for" in websocket.headers or websocket.client is None:
         return None
-    return websocket.client.host
+    return _network_of(websocket.client.host)
 
 
 def _token_ok(expected: str, given: str | None) -> bool:

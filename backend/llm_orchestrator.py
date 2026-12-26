@@ -58,6 +58,16 @@ LAST_MODE: dict = {"mode": "scripted" if LLM_PROVIDER == "mock" else "llm", "pro
 NOTE_CATEGORIES = ("investigations", "mitigation_actions", "incident_actions", "form_submissions")
 
 
+def _newest_per_case(memories: list[dict], limit: int) -> list[dict]:
+    """A case is saved again whenever its status changes. Only the newest save is true now."""
+    newest: dict[str, dict] = {}
+    for memory in memories:
+        key = memory.get("case_id") or f"note-{len(newest)}"
+        if key not in newest or memory.get("timestamp", "") > newest[key].get("timestamp", ""):
+            newest[key] = memory  # keeps the place of the case's best match
+    return list(newest.values())[:limit]
+
+
 class EmptyAnswer(Exception):
     """The model replied with no text."""
 
@@ -81,7 +91,8 @@ async def _openai_compatible_route(user_text: str, *, api_url: str, api_key: str
     """
     # Short, relevant context: cases and actions, clipped so a long session can't bloat every
     # call. The query itself leaves out chat history, whose repeats would outrank every case.
-    memories = await qdrant_memory.run_async(qdrant_memory.search_memory, user_text, limit=3, category=NOTE_CATEGORIES)
+    found = await qdrant_memory.run_async(qdrant_memory.search_memory, user_text, limit=12, category=NOTE_CATEGORIES)
+    memories = _newest_per_case(found, limit=3)
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     if memories:
         # Notes contain text visitors typed, so they never go into the system prompt. JSON
