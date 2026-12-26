@@ -27,4 +27,5 @@ FastAPI backend (`backend/`), React and Zustand frontend (`frontend/`), Java tel
 - `case_status == "active"` is the only record that a case is open. Don't add another flag.
 - Never put a key in a URL or print an exception that may contain one. Log `log_privacy.error_name(e)`. The same goes for rejected model output, which can repeat what a visitor typed.
 - Text typed by visitors, including saved memories, never goes into the system prompt.
+- A model never writes data for a panel. It picks a `view`, and `planner_tools.DATA_VIEWS` builds it from the session. Add a view there for a new kind of panel.
 - Model-written widget props go through `widget_props.clean_props`.

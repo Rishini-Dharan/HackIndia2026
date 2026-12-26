@@ -203,6 +203,8 @@ _deliveries: dict[str, asyncio.Task[int]] = {}  # client id -> its batch that is
 
 async def _report_missed_events(visitor: session.Session) -> None:
     now = time.time()
+    if visitor.client_id not in manager.connected_client_ids():
+        return  # nobody to tell; kept until they reconnect
     if not visitor.missed_events or now - visitor.last_missed_notice < settings.missed_notice_seconds:
         return
     missed, visitor.missed_events, visitor.last_missed_notice = visitor.missed_events, 0, now

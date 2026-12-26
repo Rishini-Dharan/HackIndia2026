@@ -5,15 +5,12 @@ its budget is spent.
 
 import random
 import re
-import time
 from collections.abc import Awaitable, Callable
 
-import anomaly_simulator
 import qdrant_memory
-from models import ContainmentRule, PlannerMessage
-from planner_tools import backend_status, live_incidents, live_threat_ips, live_topology, widget_id
-from session import current_session
-from widget_props import ROW_ACTIONS, ROW_ADDRESS
+from models import PlannerMessage
+from panels import backend_status, rules_panel
+from planner_tools import live_incidents, live_threat_ips, live_topology, widget_id
 from workspace import describe_saved_case
 
 
@@ -97,43 +94,15 @@ async def _triage(user_text: str) -> list[PlannerMessage]:
 
 
 async def _firewall_rules(user_text: str) -> list[PlannerMessage]:
-    anomaly_simulator.expire_containment()
-    rows = []
-    for i, ip in enumerate(sorted(current_session().blocked_ips)):
-        rule = current_session().containment.get(ip) or ContainmentRule(expires=time.time())
-        rows.append({
-            "id": f"FW-{100+i}",
-            "ips": ip,
-            "strategy": rule.strategy.upper(),
-            "timestamp": f"{max(0.0, rule.expires - time.time()) / 3600:.1f}h left, {rule.scope}",
-            ROW_ADDRESS: ip,
-        })
+    panel = rules_panel()
     return [
         {
             "type": "chat",
             "role": "agent",
-            "content": ("🔒 These are the containment rules in force for this session." if rows else
+            "content": ("🔒 These are the containment rules in force for this session." if panel["props"]["rows"] else
                         "🔓 Nothing is contained in this session, so there are no rules to show."),
         },
-        {
-            "type": "widget",
-            "action": "mount",
-            "component": "DynamicDashboard",
-            "id": widget_id("rules"),
-            "props": {
-                "title": "Active Firewall Rules",
-                "description": "Rules currently enforced",
-                "layoutType": "table",
-                "columns": [
-                    {"key": "id", "label": "Rule ID"},
-                    {"key": "ips", "label": "Isolated IPs"},
-                    {"key": "strategy", "label": "Strategy"},
-                    {"key": "timestamp", "label": "Status"}
-                ],
-                "rows": rows,
-                "actions": [ROW_ACTIONS["unblock_ip"]],
-            }
-        }
+        {"type": "widget", "action": "mount", **panel, "id": widget_id("rules")},
     ]
 
 
