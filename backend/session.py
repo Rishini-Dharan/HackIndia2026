@@ -65,6 +65,9 @@ class Session:
     pending_saves: set = field(default_factory=set)  # memory writes still running
     events_seen: int = 0
     detections_seen: int = 0
+    # Real telemetry skipped because this visitor's browser was still busy with an earlier batch.
+    missed_events: int = 0
+    last_missed_notice: float = 0.0
     # connection and limits
     connections: int = 0
     client_ip: str | None = None

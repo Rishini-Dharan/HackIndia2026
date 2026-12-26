@@ -187,14 +187,14 @@ def test_visitors_are_isolated():
             wa.send_json({"type": "action", "payload": {"action": "stop_simulation"}})
 
 def test_live_case_id_replaces_template_id_everywhere():
+    import session
     import ws_handler
-    current_session().case_status = ""
-    current_session().blocked_ips.clear()
+    client_id = "live-case-id-visitor"
     with TestClient(main.app) as client:
-        with client.websocket_connect("/ws/chat") as ws:
+        with client.websocket_connect(f"/ws/chat?client={client_id}") as ws:
             ws.receive_json(); ws.receive_json()
             client.post("/ingest", json=_scan_batch("198.51.100.77"))
-            case_id = current_session().case_id
+            case_id = session.SESSIONS[client_id].case_id  # the default session has its own case
             assert case_id != "INV-412"
             ws.send_json({"type": "action", "payload": {"action": "isolate_ip", "ips": ["198.51.100.77"], "strategy": "block"}})
             msgs = []

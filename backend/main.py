@@ -32,6 +32,7 @@ from fastapi.security import APIKeyHeader
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from connections import agent_message
 from log_privacy import error_name, hide_query_strings
 from models import RawEvent, request_id_of
 from settings import settings
@@ -200,6 +201,16 @@ MAX_REPORTED_ERRORS = 5
 _deliveries: dict[str, asyncio.Task[int]] = {}  # client id -> its batch that is still being sent
 
 
+async def _report_missed_events(visitor: session.Session) -> None:
+    now = time.time()
+    if not visitor.missed_events or now - visitor.last_missed_notice < settings.missed_notice_seconds:
+        return
+    missed, visitor.missed_events, visitor.last_missed_notice = visitor.missed_events, 0, now
+    print(f"[INGEST] Skipped {missed} events for a slow connection.")
+    await manager.broadcast(agent_message(
+        f"⚠️ Your connection is slow, so **{missed:,}** network events were skipped. They were not analyzed for you."))
+
+
 def _validate_events(raw_events: list[Any]) -> tuple[list[RawEvent], list[dict[str, Any]]]:
     """Valid events, and the reason each other one was rejected."""
     valid: list[RawEvent] = []
@@ -229,7 +240,9 @@ async def ingest(batch: IngestBatch) -> dict[str, Any]:
     # classifies it with its own detector and blocklist. The default session always
     # does too, so the response reflects detections even with nobody watching.
     async def classify_for(client_id: str) -> int:
-        with session.use_session(session.get_or_create(client_id)):
+        visitor = session.get_or_create(client_id)
+        with session.use_session(visitor):
+            await _report_missed_events(visitor)
             results = [await sim.process_event(manager, raw.copy()) for raw in events]
         return sum(bool(result.get("is_threat")) for result in results)
 
@@ -238,8 +251,11 @@ async def ingest(batch: IngestBatch) -> dict[str, Any]:
         if error := _deliveries.pop(client_id).exception():
             print(f"[INGEST] Delivery failed: {error_name(error)}")
     # A slow browser delays only its own visitor, who misses batches until the last one is through.
-    for client_id in manager.connected_client_ids() - _deliveries.keys() - {session.DEFAULT_CLIENT_ID}:
-        _deliveries[client_id] = asyncio.create_task(classify_for(client_id))
+    for client_id in manager.connected_client_ids() - {session.DEFAULT_CLIENT_ID}:
+        if client_id in _deliveries:
+            session.get_or_create(client_id).missed_events += len(events)
+        else:
+            _deliveries[client_id] = asyncio.create_task(classify_for(client_id))
     if _deliveries:
         await asyncio.wait(_deliveries.values(), timeout=settings.ingest_wait_seconds)
     summary: dict[str, Any] = {"accepted": len(events), "threats": threats}

@@ -58,6 +58,14 @@ def comparison_panel() -> WidgetSpec:
 STATUS_TEXT = {"active": "Active, not contained", "neutralized": "Contained", "false_positive": "Closed as a false positive"}
 
 
+def _case_status_text() -> str:
+    """A neutralized case is contained only as long as its rule exists."""
+    visitor = current_session()
+    if visitor.case_status == "neutralized" and visitor.attacker_ip not in visitor.blocked_ips:
+        return "Containment ended, not contained now"
+    return STATUS_TEXT.get(visitor.case_status, visitor.case_status)
+
+
 def report_panel() -> WidgetSpec:
     """Incident report from what this session actually detected and did."""
     visitor = current_session()
@@ -68,7 +76,7 @@ def report_panel() -> WidgetSpec:
             {"type": "title", "content": title},
             {"type": "section", "content": "1. Overview"},
             {"type": "keyvalue", "content": {
-                "Status": STATUS_TEXT.get(visitor.case_status, visitor.case_status), "Source": visitor.attacker_ip, "Target": visitor.victim_ip,
+                "Status": _case_status_text(), "Source": visitor.attacker_ip, "Target": visitor.victim_ip,
                 "Detections this session": f"{visitor.detections_seen:,} of {visitor.events_seen:,} events"}},
             {"type": "paragraph", "content": visitor.hypothesis},
             {"type": "section", "content": "2. Evidence"},
