@@ -58,14 +58,15 @@ Data: UNSW-NB15 (N. Moustafa and J. Slay, *UNSW-NB15: a comprehensive data set f
 |---|---|---|
 | Scripted keyword planner | 16/20 | 6/12 |
 | `openai/gpt-oss-120b`, original prompt | **20/20** (two runs) | **12/12** |
-| `openai/gpt-oss-120b`, shorter prompt (live) | 19/20 + 1 malformed tool call | **12/12** |
-| `openai/gpt-oss-20b`, shorter prompt (live fallback) | **20/20** | 11/12 + 1 malformed tool call |
+| `openai/gpt-oss-120b`, current planner (live), 2026-12-26 | **20/20** | 11/12 + 1 malformed tool call |
+| `openai/gpt-oss-120b`, shorter prompt, before the changes below | 19/20 + 1 malformed tool call | **12/12** |
+| `openai/gpt-oss-20b`, shorter prompt (live fallback), before the changes below | **20/20** | 11/12 + 1 malformed tool call |
 
-These LLM scores predate two planner changes: saved notes moved out of the system prompt, and answers are capped at `LLM_MAX_OUTPUT_TOKENS`. They haven't been re-measured since.
+Two planner changes came after the older scores: saved notes moved out of the system prompt, and answers are capped at `LLM_MAX_OUTPUT_TOKENS`. Only 120b has been re-measured since, in one run.
 
 A *malformed tool call* means the model wrote invalid JSON (a `//` comment inside the arguments) and Groq rejected it. That happens about once per run on either model and either prompt. Live, the planner tries 120b, then 20b, then the scripted planner, so one model's bad call rarely reaches a visitor.
 
-**Capacity.** Groq's free tier meters each model separately at 8,000 tokens a minute. The shorter system prompt cut a call's fixed cost from 1,160 to 831 tokens. The backend calls a model only when a full answer fits in what's left of its budget (`MIN_TOKENS_FOR_CALL`, by default the answer cap plus 1,000 tokens for the prompt). Memory context is now capped at three short snippets, and raw chat history is left out. Falling back to `gpt-oss-20b` adds a second budget, so the demo gives roughly twice as many LLM answers per minute before the scripted planner takes over.
+**Capacity.** Groq's free tier meters each model separately at 8,000 tokens a minute. The shorter system prompt cut a call's fixed cost from 1,160 to 831 tokens. The backend calls a model only when a full answer fits in what's left of its budget (`MIN_TOKENS_FOR_CALL`, by default the answer cap plus 1,000 tokens for the prompt). In the 2026-12-26 eval, Groq counted 841 to 1,619 prompt tokens per call, and the largest call used 2,541 in total, which is under the 3,048 default. Memory context is now capped at three short snippets, and raw chat history is left out. Falling back to `gpt-oss-20b` adds a second budget, so the demo gives roughly twice as many LLM answers per minute before the scripted planner takes over.
 
 The jump from 16 to 20 came from changing the tool, not the prompt: the planner now returns every widget in one `render_security_widgets` call. With one widget per call, the model made one call and dropped the second view of a two-part request. Free Groq tiers cap tokens per minute, so run the eval with `--delay 10`; a run is marked invalid if any case fell back to the scripted planner.
 
