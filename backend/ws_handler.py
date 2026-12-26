@@ -16,7 +16,8 @@ from llm_orchestrator import plan_investigation
 from models import parse_ips, parse_replies, request_id_of
 from session import current_session
 from settings import settings
-from workspace import finish, finish_pending_saves, has_case, remember, reset_current_workspace, temporary_storage_note
+from workspace import (end_containment, finish, finish_pending_saves, has_case, remember, reset_current_workspace, show_case,
+                       temporary_storage_note)
 
 __all__ = ["ConnectionManager", "handle_ws_message", "reset_current_workspace", "session_state"]
 
@@ -84,9 +85,12 @@ async def _handle_action(manager: ConnectionManager, websocket: WebSocket, sessi
             await manager.send_error(websocket, "None of those addresses is contained.", request_id)
             return
         visitor.actions_taken.append(f"Containment removed from {', '.join(removed)} at {clock()}.")
+        case_changed = end_containment()
         await manager.broadcast({"type": "mitigation_removed", "ips": removed})
         await manager.send_personal(websocket, agent_message(
             f"🔓 Containment removed from **{', '.join(removed)}**. Its traffic is analyzed again."))
+        if case_changed:
+            await show_case(manager)
 
     elif action == "simulate_attack":
         anomaly_simulator.set_attack_mode(True)

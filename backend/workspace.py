@@ -248,14 +248,31 @@ def warn_if_unsaved(manager: ConnectionManager, future: Future[bool], case_id: s
     task.add_done_callback(_background_tasks.discard)
 
 
-def _offer_containment_again() -> None:
-    """A saved case outlives its containment rule, which ends with its duration or the session.
-    Say so and offer a new one, instead of showing the source as contained."""
+def _rule_ended_note(source: str) -> str:
+    return f"{source} was contained earlier. That rule has ended, so its traffic is analyzed again."
+
+
+def describe_saved_case(saved: dict) -> str:
+    """What a saved case is about, and whether its source is contained now. The saved
+    hypothesis of a contained case describes a rule that may be gone."""
+    snapshot = saved.get("workspace") or {}
+    source = snapshot.get("attackerIp")
+    if saved.get("status") != "neutralized" or not source:
+        return saved.get("hypothesis", "")
+    contained = source in current_session().blocked_ips
+    return f"{snapshot.get('originalHypothesis') or ''} {f'{source} is contained now.' if contained else _rule_ended_note(source)}".strip()
+
+
+def end_containment() -> bool:
+    """Call when a containment rule ended or a case was restored. If the case still shows its
+    source as contained but no rule is left, say so and offer a new one. True when it changed."""
     visitor = current_session()
     workspace, source = visitor.current_workspace, visitor.attacker_ip
     if visitor.case_status != "neutralized" or source in visitor.blocked_ips:
-        return
-    note = f"{source} was contained earlier. That rule has ended, so its traffic is analyzed again."
+        return False
+    note = _rule_ended_note(source)
+    workspace["status"] = "containment_ended"
+    workspace["threatType"] = workspace["threatType"].removesuffix(NEUTRALIZED)
     workspace["title"] = f"Containment ended: {visitor.case_id}"
     workspace["hypothesis"] = f"{visitor.hypothesis} {note}"  # the saved text may say it is blocked
     workspace["layout"] = [
@@ -263,8 +280,9 @@ def _offer_containment_again() -> None:
          "props": {"title": f"Traffic from {source}", "description": "Traffic since the containment ended"}},
         {"component": "MitigationAction", "id": "restored-containment",
          "props": {"title": "Contain again", "description": note, "threatIps": [source], "severity": "high",
-                   "attackType": workspace["threatType"].removesuffix(NEUTRALIZED), "blockDurationHours": 24, "scope": "global"}},
+                   "attackType": workspace["threatType"], "blockDurationHours": 24, "scope": "global"}},
     ]
+    return True
 
 
 async def restore_latest_investigation(manager: ConnectionManager, websocket: WebSocket) -> bool:
@@ -302,7 +320,7 @@ async def restore_latest_investigation(manager: ConnectionManager, websocket: We
     edges = [edge for w in workspace["layout"] for edge in w["props"].get("edges") or []]
     visitor.attacker_ip = workspace.pop("attackerIp", None) or (edges[0]["source"] if edges else visitor.attacker_ip)
     visitor.victim_ip = workspace.pop("victimIp", None) or (edges[0]["target"] if edges else visitor.victim_ip)
-    _offer_containment_again()
+    end_containment()
     saved_at = case.timestamp[:19].replace("T", " ") or "earlier"
     await manager.send_personal(websocket, agent_message(
         f"Restored **{case.case_id}** from Qdrant memory (saved {saved_at} UTC, status **{case.status}**).\n\n"

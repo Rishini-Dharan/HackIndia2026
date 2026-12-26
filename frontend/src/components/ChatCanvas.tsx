@@ -6,6 +6,7 @@
  */
 
 import { useRef, useEffect, useState } from 'react'
+import { MAX_CHAT_CHARS } from '../store/config'
 import { useWebSocketStore, type ChatMessage } from '../store/useWebSocketStore'
 import WidgetRenderer from './WidgetRenderer'
 import { Send, Zap } from 'lucide-react'
@@ -112,6 +113,8 @@ export default function ChatCanvas() {
               ref={inputRef}
               type="text"
               value={input}
+              maxLength={MAX_CHAT_CHARS}
+              aria-describedby="chat-limit"
               onChange={e => setInput(e.target.value)}
               placeholder={isConnected ? 'Ask Q-Guardian... (try "show live traffic")' : 'Connecting...'}
               disabled={!isConnected}
@@ -144,6 +147,9 @@ export default function ChatCanvas() {
             <Send className="w-4 h-4" />
           </button>
         </div>
+        <p id="chat-limit" role="status" className="text-[11px] text-amber">
+          {input.length >= MAX_CHAT_CHARS && `Messages can have up to ${MAX_CHAT_CHARS.toLocaleString()} characters. Anything beyond that is left out.`}
+        </p>
       </form>
     </div>
   )

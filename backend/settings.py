@@ -19,6 +19,9 @@ ENV_NAMES = {
     "langfuse_host": "LANGFUSE_HOST",
 }
 
+# Earlier names, still read when the new one is not set.
+OLD_ENV_NAMES = {"low_priority_workers": "QG_HISTORY_WORKERS", "max_queued_low_priority": "QG_MAX_QUEUED_HISTORY"}
+
 
 class Settings(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -32,6 +35,8 @@ class Settings(BaseModel):
     # Each connected visitor costs simulator time twice a second, so connections are capped too.
     max_connections: int = Field(default=150, ge=1)
     max_connections_per_ip: int = Field(default=30, ge=1)
+    # Below ingest_takeover_seconds, or the simulator would resume between batches.
+    ingest_wait_seconds: float = Field(default=1, gt=0)  # for browsers to receive a batch before /ingest answers
     send_timeout_seconds: float = Field(default=5, gt=0)  # a browser that stops reading is disconnected
     max_ingest_bytes: int = Field(default=1_000_000, ge=1000)
     idle_session_seconds: int = Field(default=3600, ge=60)
@@ -62,8 +67,8 @@ class Settings(BaseModel):
     gemini_api_url: str = "https://generativelanguage.googleapis.com/v1beta"
     openai_embedding_model: str = "text-embedding-3-small"
     memory_workers: int = Field(default=16, ge=1)
-    history_workers: int = Field(default=4, ge=1)
-    max_queued_history: int = Field(default=200, ge=1)  # low-priority work (traces) beyond this is dropped
+    low_priority_workers: int = Field(default=4, ge=1)
+    max_queued_low_priority: int = Field(default=200, ge=1)  # traces beyond this are dropped
     openai_api_url: str = "https://api.openai.com/v1"  # embeddings and planner
 
     # Planner calls. Reasoning models spend part of the output cap on reasoning.
@@ -81,8 +86,12 @@ class Settings(BaseModel):
 
     @classmethod
     def from_env(cls) -> "Settings":
-        names = {field: ENV_NAMES.get(field, f"QG_{field.upper()}") for field in cls.model_fields}
-        return cls.model_validate({field: os.environ[name] for field, name in names.items() if os.getenv(name)})
+        found = {}
+        for field in cls.model_fields:
+            name = ENV_NAMES.get(field, f"QG_{field.upper()}")
+            if value := os.getenv(name) or os.getenv(OLD_ENV_NAMES.get(field, name)):
+                found[field] = value
+        return cls.model_validate(found)
 
 
 settings = Settings.from_env()

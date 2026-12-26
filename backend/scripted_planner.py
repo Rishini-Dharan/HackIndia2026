@@ -14,6 +14,7 @@ from models import ContainmentRule, PlannerMessage
 from planner_tools import backend_status, live_incidents, live_threat_ips, live_topology, widget_id
 from session import current_session
 from widget_props import ROW_ACTIONS, ROW_ADDRESS
+from workspace import describe_saved_case
 
 
 async def _traffic(user_text: str) -> list[PlannerMessage]:
@@ -162,7 +163,7 @@ async def _saved_cases(user_text: str) -> list[PlannerMessage]:
     latest = await qdrant_memory.run_async(qdrant_memory.get_latest_investigation)
     if latest:
         content = (f"🕵️ Your latest saved case is **{latest['case_id']}** (status **{latest['status']}**).\n\n"
-                   f"{latest['hypothesis']}\n\nSay **continue** to reopen it.")
+                   f"{describe_saved_case(latest)}\n\nSay **continue** to reopen it.")
     else:
         content = "No saved cases yet. A case is saved when a source triggers repeated detections; try **Simulate Attack**."
     return [{"type": "chat", "role": "agent", "content": content}]
@@ -352,7 +353,7 @@ async def _architecture(user_text: str) -> list[PlannerMessage]:
                 "⚙️ Great question! Here's how I work under the hood:\n\n"
                 "**1. Conversational Layer** — You send messages via WebSocket to my FastAPI backend. I process your intent using an LLM (Groq/OpenAI) or my built-in reasoning engine.\n\n"
                 "**2. Dynamic UI Composition** — Instead of returning text, I emit structured tool calls that mount React components directly in your chat canvas. The workspace literally reshapes around your investigation.\n\n"
-                "**3. Stateful Memory** — Every interaction, mitigation, and investigation is embedded into Qdrant vector memory. I can recall past cases and learn from operator decisions.\n\n"
+                "**3. Stateful Memory** — Cases and operator actions are stored in Qdrant vector memory. I can recall past cases and learn from operator decisions.\n\n"
                 "**4. Real-time Telemetry** — A background simulator (representing a Java high-speed ingestion pipeline) continuously pushes network events over WebSocket, keeping my charts live.\n\n"
                 "**5. Proactive Detection** — When anomaly scores cross thresholds, I automatically compose and mount investigation workspaces without being asked."
             ),

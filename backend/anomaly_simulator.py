@@ -26,7 +26,7 @@ from log_privacy import error_name
 from models import BlockedEvent, ClassifiedEvent, ContainmentRule, RawEvent, Scope, Strategy
 from session import current_session
 from settings import settings
-from workspace import reset_current_workspace, show_case, start_saving_case, warn_if_unsaved
+from workspace import end_containment, reset_current_workspace, show_case, start_saving_case, warn_if_unsaved
 
 
 # ── Realistic Traffic Configuration ──────────────────────────────
@@ -287,9 +287,12 @@ async def announce_expired_rules(manager: ConnectionManager) -> None:
     expired, visitor.expired_rules = visitor.expired_rules, []
     expired = [ip for ip in expired if ip not in visitor.blocked_ips]  # contained again since
     if expired:
+        case_changed = end_containment()
         await manager.broadcast({"type": "mitigation_removed", "ips": expired})
         await manager.broadcast(agent_message(
             f"⏱️ The containment rule for **{', '.join(expired)}** expired. Its traffic is analyzed again."))
+        if case_changed:
+            await show_case(manager)
 
 
 def _is_contained(event: RawEvent) -> bool:
