@@ -1,14 +1,14 @@
 {
   "summary": {
-    "mode": "mixed",
+    "mode": "llm",
     "provider": "groq",
     "model": "openai/gpt-oss-120b",
-    "fallback_cases": 1,
-    "valid": false,
+    "fallback_cases": 0,
+    "valid": true,
     "cases": 20,
     "passed": 20,
     "accuracy": 1.0,
-    "median_latency_s": 1.62
+    "median_latency_s": 0.4
   },
   "cases": [
     {
@@ -16,7 +16,7 @@
       "expect": [],
       "got": [],
       "pass": true,
-      "latency_s": 4.64,
+      "latency_s": 0.4,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -29,7 +29,7 @@
       "expect": [],
       "got": [],
       "pass": true,
-      "latency_s": 1.77,
+      "latency_s": 0.41,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -42,7 +42,7 @@
       "expect": [],
       "got": [],
       "pass": true,
-      "latency_s": 1.57,
+      "latency_s": 0.32,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -55,7 +55,7 @@
       "expect": [],
       "got": [],
       "pass": true,
-      "latency_s": 1.37,
+      "latency_s": 0.36,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -72,7 +72,7 @@
         "LiveTrafficChart"
       ],
       "pass": true,
-      "latency_s": 1.27,
+      "latency_s": 0.54,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -89,7 +89,7 @@
         "LiveTrafficChart"
       ],
       "pass": true,
-      "latency_s": 1.24,
+      "latency_s": 0.34,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -106,7 +106,7 @@
         "ThreatTopology"
       ],
       "pass": true,
-      "latency_s": 1.62,
+      "latency_s": 0.31,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -123,7 +123,7 @@
         "ThreatTopology"
       ],
       "pass": true,
-      "latency_s": 1.45,
+      "latency_s": 0.33,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -140,7 +140,7 @@
         "IncidentTriageBoard"
       ],
       "pass": true,
-      "latency_s": 1.26,
+      "latency_s": 0.27,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -157,7 +157,7 @@
         "IncidentTriageBoard"
       ],
       "pass": true,
-      "latency_s": 1.42,
+      "latency_s": 0.25,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -174,7 +174,7 @@
         "MitigationAction"
       ],
       "pass": true,
-      "latency_s": 1.42,
+      "latency_s": 0.6,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -191,7 +191,7 @@
         "MitigationAction"
       ],
       "pass": true,
-      "latency_s": 1.55,
+      "latency_s": 0.37,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -208,7 +208,7 @@
         "MitigationAction"
       ],
       "pass": true,
-      "latency_s": 1.65,
+      "latency_s": 0.4,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -225,12 +225,12 @@
         "DynamicDashboard"
       ],
       "pass": true,
-      "latency_s": 1.88,
+      "latency_s": 0.68,
       "mode": {
-        "mode": "scripted",
-        "provider": "mock",
-        "reason": "groq request failed: HTTP 400 tool_use_failed (model openai/gpt-oss-120b)",
-        "model": ""
+        "mode": "llm",
+        "provider": "groq",
+        "reason": "",
+        "model": "openai/gpt-oss-120b"
       }
     },
     {
@@ -242,7 +242,7 @@
         "DynamicDashboard"
       ],
       "pass": true,
-      "latency_s": 1.88,
+      "latency_s": 0.83,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -259,7 +259,7 @@
         "DynamicDashboard"
       ],
       "pass": true,
-      "latency_s": 3.19,
+      "latency_s": 1.42,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -278,7 +278,7 @@
         "ThreatTopology"
       ],
       "pass": true,
-      "latency_s": 1.57,
+      "latency_s": 0.48,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -297,7 +297,7 @@
         "MitigationAction"
       ],
       "pass": true,
-      "latency_s": 1.87,
+      "latency_s": 0.3,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -310,7 +310,7 @@
       "expect": [],
       "got": [],
       "pass": true,
-      "latency_s": 2.6,
+      "latency_s": 0.78,
       "mode": {
         "mode": "llm",
         "provider": "groq",
@@ -323,7 +323,7 @@
       "expect": [],
       "got": [],
       "pass": true,
-      "latency_s": 2.19,
+      "latency_s": 0.92,
       "mode": {
         "mode": "llm",
         "provider": "groq",
