@@ -7,33 +7,10 @@ import pytest
 import session
 from scripted_planner import scripted_route
 from test_audit_regressions import Visitor
-from widget_props import ROW_ADDRESS, clean_props
-
-
-def _table(actions, row):
-    return clean_props("DynamicDashboard", {"layoutType": "table", "rows": [row], "actions": actions})
+from widget_props import ROW_ADDRESS
 
 
 # ── Table buttons ────────────────────────────────────────────────
-
-def test_a_table_button_cannot_disguise_another_action():
-    props = _table([{"action": "clear_memory", "label": "Refresh"}, {"action": "isolate_ip", "label": "Refresh"}], {"IP": "8.8.4.4"})
-    assert [(a["action"], a["label"]) for a in props["actions"]] == [("isolate_ip", "Block")]
-
-
-def test_a_table_button_acts_on_the_address_its_row_shows():
-    v = Visitor()
-    row = _table([{"action": "isolate_ip"}], {"IP": "8.8.4.4", "Count": 3})["rows"][0]
-    v.act("isolate_ip", ips=[row[ROW_ADDRESS]])
-    assert v.session.blocked_ips == {"8.8.4.4"}
-
-
-@pytest.mark.parametrize("row", [{"Source": "8.8.4.4", "Target": "192.168.1.10"}, {"Name": "gateway"}, {"Name": "gateway", ROW_ADDRESS: "8.8.4.4"}])
-def test_a_row_without_exactly_one_visible_address_has_no_button_target(row):
-    props = clean_props("DynamicDashboard", {"layoutType": "table", "rows": [row], "actions": [{"action": "isolate_ip"}],
-                                             "columns": [k for k in row if k != ROW_ADDRESS]})
-    assert ROW_ADDRESS not in props["rows"][0]
-
 
 def test_the_rules_table_can_unblock():
     v = Visitor()

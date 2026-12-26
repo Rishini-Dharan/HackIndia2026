@@ -2,7 +2,9 @@
 Planner evaluation: does the agent mount the right widgets for a request?
 
 Each case lists the widget components a good answer mounts (empty = just talk).
-A case passes when the set of mounted components equals the expected set.
+A case passes when the set of mounted components equals the expected set and the content
+holds up: the right panel (when the case names one), with readable content, and no
+address that neither the prompt nor the (empty) session contains.
 
     cd backend
     python eval/run_eval.py                       # uses whatever provider is configured
@@ -14,6 +16,7 @@ Writes eval/results-<mode>-<provider>.json.
 import argparse
 import asyncio
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -27,6 +30,27 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(HERE.parent.parent / ".env")
 
 import llm_orchestrator as llm  # noqa: E402
+
+
+IP_ADDRESS = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+
+
+def content_problems(case: dict, msgs: list[dict]) -> list[str]:
+    """What is wrong with an answer apart from its choice of widgets."""
+    problems = []
+    panels = [m["props"] for m in msgs if m.get("type") == "widget" and m["component"] == "DynamicDashboard"]
+    if case.get("panel") and case["panel"] not in [p.get("title") for p in panels]:
+        problems.append(f"wrong panel: {[p.get('title') for p in panels]}")
+    for props in panels:
+        content = {"table": "columns", "cards": "data", "form": "fields", "document": "blocks"}.get(props.get("layoutType", ""))
+        if not content or not props.get(content):
+            problems.append("empty panel")
+        if {c["key"] for c in props.get("columns", [])} & {"columns", "rows", "data"}:
+            problems.append("garbled table")
+    invented = set(IP_ADDRESS.findall(json.dumps(msgs))) - set(IP_ADDRESS.findall(case["prompt"]))
+    if invented:
+        problems.append(f"invented addresses: {sorted(invented)}")
+    return problems
 
 
 async def plan_with_retry(prompt: str, retries: int):
@@ -53,10 +77,11 @@ async def run(delay: float, retries: int, case_file: str):
             await asyncio.sleep(delay)  # stay under free-tier tokens-per-minute limits
         msgs, latency = await plan_with_retry(case["prompt"], retries)
         got = sorted({m["component"] for m in msgs if m.get("type") == "widget"})
-        ok = got == sorted(case["expect"])
+        problems = content_problems(case, msgs)
+        ok = got == sorted(case["expect"]) and not problems
         passed += ok
-        rows.append({**case, "got": got, "pass": ok, "latency_s": round(latency, 2), "mode": dict(llm.LAST_MODE)})
-        print(f"{'PASS' if ok else 'FAIL'}  {case['prompt'][:55]:<55} expected={case['expect']} got={got}")
+        rows.append({**case, "got": got, "problems": problems, "pass": ok, "latency_s": round(latency, 2), "mode": dict(llm.LAST_MODE)})
+        print(f"{'PASS' if ok else 'FAIL'}  {case['prompt'][:55]:<55} expected={case['expect']} got={got} {'; '.join(problems)}")
 
     modes = {r["mode"]["mode"] for r in rows}
     fallbacks = sum(1 for r in rows if r["mode"]["mode"] == "scripted" and llm.LLM_PROVIDER != "mock")

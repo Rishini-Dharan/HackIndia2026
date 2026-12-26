@@ -5,7 +5,7 @@ Fails when the planner regresses, not on noise: an occasional malformed tool cal
 (a `//` comment in the JSON, rejected by Groq) is expected about once per run, so
 the thresholds leave room for one or two misses.
 
-    python eval/check_results.py results-gpt-oss-120b.json:17 results-gpt-oss-120b-holdout.json:10
+    python eval/check_results.py results-gpt-oss-120b.json:21 results-gpt-oss-120b-holdout.json:10
 """
 
 import json

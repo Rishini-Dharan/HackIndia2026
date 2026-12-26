@@ -33,12 +33,12 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Check the API key is configured
         run: test -n "$GROQ_API_KEY" || { echo "Add a GROQ_API_KEY repository secret"; exit 1; }
-      - name: Main set (20 requests)
+      - name: Main set (24 requests)
         run: python eval/run_eval.py --delay 10 --cases cases.json
       - name: Held-out set (12 requests)
         run: python eval/run_eval.py --delay 10 --cases holdout.json
       - name: Pass/fail
-        run: python eval/check_results.py results-gpt-oss-120b.json:17 results-gpt-oss-120b-holdout.json:10
+        run: python eval/check_results.py results-gpt-oss-120b.json:21 results-gpt-oss-120b-holdout.json:10
       - uses: actions/upload-artifact@v7
         if: always()
         with:
