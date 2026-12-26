@@ -14,7 +14,7 @@ import MitigationAction from './widgets/MitigationAction'
 import IncidentTriageBoard from './widgets/IncidentTriageBoard'
 import DynamicDashboard from './widgets/DynamicDashboard'
 import { X, Minimize2, Maximize2, Activity, Network, ShieldAlert, AlertCircle, LayoutDashboard } from 'lucide-react'
-import { useState } from 'react'
+import { Component as ReactComponent, useState } from 'react'
 import { motion } from 'framer-motion'
 
 // ── Component Registry ───────────────────────────────────────────
@@ -43,6 +43,26 @@ const WIDGET_COLORS: Record<string, string> = {
   DynamicDashboard: 'from-cyan/10 to-purple/5 border-cyan/20',
 }
 
+// ── Error boundary ───────────────────────────────────────────────
+
+/** Widget props can come from a model, so a render error stays inside its card. */
+class WidgetErrorBoundary extends ReactComponent<{ children: React.ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+  componentDidCatch(error: unknown) {
+    console.error('[Widget] Render failed:', error)
+  }
+  render() {
+    return this.state.failed
+      ? <p className="text-xs text-amber" role="alert">This widget received data it can't display. Close it and ask again.</p>
+      : this.props.children
+  }
+}
+
+const asText = (value: unknown) => (typeof value === 'string' || typeof value === 'number' ? String(value) : '')
+
 // ── Renderer ─────────────────────────────────────────────────────
 
 export default function WidgetRenderer({ descriptor }: { descriptor: WidgetDescriptor }) {
@@ -52,8 +72,8 @@ export default function WidgetRenderer({ descriptor }: { descriptor: WidgetDescr
   const Component = WIDGET_REGISTRY[descriptor.component]
   const icon = WIDGET_ICONS[descriptor.component]
   const colorClass = WIDGET_COLORS[descriptor.component] || 'from-surface/80 to-deep/60 border-border'
-  const title = (descriptor.props.title as string) || descriptor.component
-  const description = descriptor.props.description as string | undefined
+  const title = asText(descriptor.props.title) || descriptor.component
+  const description = asText(descriptor.props.description)
 
   if (!Component) {
     return (
@@ -98,6 +118,7 @@ export default function WidgetRenderer({ descriptor }: { descriptor: WidgetDescr
             onClick={() => dismissWidget(descriptor.id)}
             className="w-6 h-6 rounded-md hover:bg-threat/10 flex items-center justify-center text-text-dim hover:text-threat transition-colors cursor-pointer"
             title="Close widget"
+            aria-label={`Close ${title}`}
           >
             <X className="w-3 h-3" />
           </button>
@@ -112,7 +133,9 @@ export default function WidgetRenderer({ descriptor }: { descriptor: WidgetDescr
         className="overflow-hidden"
       >
         <div className="p-4">
-          <Component props={descriptor.props} />
+          <WidgetErrorBoundary>
+            <Component props={descriptor.props} />
+          </WidgetErrorBoundary>
         </div>
       </motion.div>
     </motion.div>

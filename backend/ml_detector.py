@@ -6,9 +6,9 @@ Two detectors run on every telemetry event:
 1. A multinomial logistic-regression model trained on NSL-KDD (see ml/train.py,
    held-out metrics in ml/metrics.json). Weights are loaded from ml/model.json and
    evaluated with NumPy, so the backend does not need scikit-learn at runtime.
-2. A signature rule for SMB bulk transfer from an external address (ransomware-style
-   lateral movement). NSL-KDD has no ransomware class, so this is a rule, and events
-   it flags are labelled `detector: "rule:smb-bulk-transfer"`.
+2. Signature rules for what NSL-KDD doesn't cover: SMB bulk transfer from an external
+   address (`rule:smb-bulk-transfer`) and repeated SSH connections from one source to
+   one host (`rule:ssh-brute-force`).
 
 Features are computed per source IP over a sliding window, which approximates the
 NSL-KDD traffic features the model was trained on (see ml/train.py).
@@ -57,6 +57,11 @@ MITRE_ATTACK = {
 }
 SMB_BULK_BYTES = 20_000          # rule: SMB transfer larger than this from an external IP
 RULE_SCORE = 0.97                # confidence assigned to signature hits (critical severity)
+# Rule: this many SSH connections from one source to one host inside the window. NSL-KDD
+# barely covers password guessing, so the model alone never flags it.
+SSH_BRUTE_ATTEMPTS = 10
+SSH_BRUTE_WINDOW_SECONDS = 60.0
+MAX_TRACKED_SSH_PAIRS = 5000
 
 
 class GBMModel:
@@ -136,6 +141,7 @@ class MLAnomalyDetector:
         self.time_window_seconds = time_window_seconds
         self.events_window: deque = deque()
         self.by_src: dict[str, deque] = defaultdict(deque)
+        self.ssh_attempts: dict[tuple, deque] = {}  # (src, dst) -> recent SSH connection times
 
         model = json.loads(Path(model_path).read_text())
         self.features: list[str] = model["features"]
@@ -162,6 +168,14 @@ class MLAnomalyDetector:
         self.by_src[src].append(port)
         self._evict(now)
 
+    def _ssh_brute_force(self, src: str, dst: str, now: float) -> bool:
+        if len(self.ssh_attempts) > MAX_TRACKED_SSH_PAIRS:
+            self.ssh_attempts = {k: v for k, v in self.ssh_attempts.items()
+                                 if now - v[-1] <= SSH_BRUTE_WINDOW_SECONDS}
+        times = self.ssh_attempts.setdefault((src, dst), deque(maxlen=SSH_BRUTE_ATTEMPTS))
+        times.append(now)
+        return len(times) == SSH_BRUTE_ATTEMPTS and now - times[0] <= SSH_BRUTE_WINDOW_SECONDS
+
     # ── features & inference ────────────────────────────────────
     def features_for(self, event: dict) -> np.ndarray:
         src, port = event["src_ip"], int(event["port"])
@@ -172,7 +186,7 @@ class MLAnomalyDetector:
         is_udp = proto in {"UDP", "DNS"}
         is_icmp = proto == "ICMP"
         values = {
-            "log_bytes": math.log1p(max(0, int(event["bytes"]))),
+            "log_bytes": math.log1p(min(max(0, int(event["bytes"])), 10_000_000)),
             "log_count": math.log1p(count),
             "diff_srv_rate": 1.0 - same,
             "same_srv_rate": same,
@@ -215,6 +229,10 @@ class MLAnomalyDetector:
             attack_type, detector, score = None, "model:nsl-kdd-lr", p_attack
         if port in SMB_PORTS and nbytes > SMB_BULK_BYTES and _is_external(src):
             attack_type, detector = "Ransomware", "rule:smb-bulk-transfer"
+            score = max(p_attack, RULE_SCORE)
+        elif (top is not None and port in SSH_PORTS and str(event.get("protocol", "TCP")).upper() in {"TCP", "SSH"}
+              and self._ssh_brute_force(src, event["dst_ip"], now)):
+            attack_type, detector = "BruteForce", "rule:ssh-brute-force"
             score = max(p_attack, RULE_SCORE)
         elif top is not None and p_attack >= THREAT_THRESHOLD and top != "normal":
             attack_type = CATEGORY_LABEL[top]

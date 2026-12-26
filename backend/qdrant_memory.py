@@ -8,8 +8,10 @@ Uses Gemini's text-embedding-004 API for ultra-fast high-quality vector embeddin
 or falls back to deterministic local hashing vectors.
 """
 
+import asyncio
 import os
 import hashlib
+import threading
 import numpy as np
 import httpx
 from qdrant_client import QdrantClient
@@ -60,7 +62,8 @@ if qdrant_client is None:
     # QDRANT_PATH=":memory:" keeps everything in RAM (used by the tests).
     local_path = os.getenv("QDRANT_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), ".qdrant"))
     print(f"[QDRANT] Using local Qdrant store at {local_path}")
-    qdrant_client = QdrantClient(":memory:") if local_path == ":memory:" else QdrantClient(path=local_path)
+    qdrant_client = QdrantClient(":memory:") if local_path == ":memory:" else QdrantClient(
+        path=local_path, force_disable_check_same_thread=True)  # used from worker threads, guarded by _LOCK
     STORE = "in-memory" if local_path == ":memory:" else "local-disk"
 
 import atexit
@@ -88,6 +91,17 @@ try:
                                            field_schema=PayloadSchemaType.KEYWORD)
 except Exception as e:
     print(f"[QDRANT] Warning initializing collection: {e}")
+
+
+# Calls run in worker threads (see run_async); the local store is not thread-safe.
+_LOCK = threading.RLock()
+
+
+async def run_async(fn, *args, **kwargs):
+    """Run a memory call off the event loop. Embedding and Qdrant calls are blocking HTTP,
+    and awaiting them inline would freeze telemetry for every visitor. The active session
+    is a context variable, which to_thread copies into the worker."""
+    return await asyncio.to_thread(fn, *args, **kwargs)
 
 
 def _get_hashing_embedding(text: str, dimensions: int = 384) -> list[float]:
@@ -184,16 +198,11 @@ def add_memory(text: str, category: str, metadata: dict = None) -> bool:
         import uuid
         point_id = str(uuid.uuid4())  # random ints collided and silently overwrote memories
         
-        qdrant_client.upsert(
-            collection_name=COLLECTION_NAME,
-            points=[
-                PointStruct(
-                    id=point_id,
-                    vector=vector,
-                    payload=payload
-                )
-            ]
-        )
+        with _LOCK:
+            qdrant_client.upsert(
+                collection_name=COLLECTION_NAME,
+                points=[PointStruct(id=point_id, vector=vector, payload=payload)],
+            )
         return True
     except Exception as e:
         print(f"[QDRANT] Error adding memory: {e}")
@@ -208,12 +217,13 @@ def search_memory(query: str, limit: int = 5, category: str = None) -> list[dict
         from qdrant_client.models import Filter, FieldCondition, MatchValue
         query_filter = _scope(category)
 
-        results = qdrant_client.query_points(
-            collection_name=COLLECTION_NAME,
-            query=vector,
-            limit=limit,
-            query_filter=query_filter
-        )
+        with _LOCK:
+            results = qdrant_client.query_points(
+                collection_name=COLLECTION_NAME,
+                query=vector,
+                limit=limit,
+                query_filter=query_filter,
+            )
         
         return [hit.payload for hit in results.points]
     except Exception as e:
@@ -225,7 +235,8 @@ def clear_memories():
     """Deletes the active visitor's memories only."""
     from qdrant_client.models import FilterSelector
     try:
-        qdrant_client.delete(collection_name=COLLECTION_NAME, points_selector=FilterSelector(filter=_scope()))
+        with _LOCK:
+            qdrant_client.delete(collection_name=COLLECTION_NAME, points_selector=FilterSelector(filter=_scope()))
         print("[QDRANT] Cleared memories for this session.")
     except Exception as e:
         print(f"[QDRANT] Error clearing memories: {e}")
@@ -282,14 +293,21 @@ def get_active_investigations() -> list[dict]:
 def get_latest_investigation() -> dict | None:
     """Most recently saved investigation, by timestamp (not by vector similarity)."""
     from qdrant_client.models import Filter, FieldCondition, MatchValue
+    points, offset = [], None
     try:
-        points, _ = qdrant_client.scroll(
-            collection_name=COLLECTION_NAME,
-            scroll_filter=_scope("investigations"),
-            limit=1000,
-            with_payload=True,
-            with_vectors=False,
-        )
+        while True:
+            with _LOCK:
+                page, offset = qdrant_client.scroll(
+                    collection_name=COLLECTION_NAME,
+                    scroll_filter=_scope("investigations"),
+                    limit=1000,
+                    offset=offset,
+                    with_payload=True,
+                    with_vectors=False,
+                )
+            points.extend(page)
+            if offset is None:
+                break
     except Exception as e:
         print(f"[QDRANT] Error listing investigations: {e}")
         return None

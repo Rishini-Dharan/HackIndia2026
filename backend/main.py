@@ -4,6 +4,7 @@ Entry point: WebSocket chat, /ingest for the Java ingester, and /health.
 """
 
 import asyncio
+import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,14 +18,15 @@ if _env_path.exists() and not os.getenv("QG_SKIP_DOTENV"):  # tests set this so 
     print(f"[CONFIG] Loaded env from {_env_path}")
 
 import hmac
+from ipaddress import ip_address
 from datetime import datetime, timezone
 import time
 
 from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from fastapi.middleware.cors import CORSMiddleware
 
-from ws_handler import ConnectionManager, handle_ws_message
+from ws_handler import ConnectionManager, handle_ws_message, session_state
 import anomaly_simulator as sim
 import session
 import qdrant_memory
@@ -37,6 +39,18 @@ manager = ConnectionManager()
 # deployment must set QG_INGEST_TOKEN (render.yaml generates one).
 INGEST_TOKEN = os.getenv("QG_INGEST_TOKEN", "")
 WS_TOKEN = os.getenv("QG_WS_TOKEN", "")
+# Header the hosting proxy sets to the visitor's address (Render: cf-connecting-ip).
+CLIENT_IP_HEADER = os.getenv("QG_CLIENT_IP_HEADER", "")
+
+
+def _client_ip(websocket: WebSocket) -> str | None:
+    """The visitor's address for rate limiting, or None when only a proxy's is known
+    (limiting on that would throttle every visitor together)."""
+    if CLIENT_IP_HEADER:
+        return websocket.headers.get(CLIENT_IP_HEADER)
+    if "x-forwarded-for" in websocket.headers or websocket.client is None:
+        return None
+    return websocket.client.host
 
 
 def _token_ok(expected: str, given: str | None) -> bool:
@@ -91,13 +105,35 @@ async def health():
 
 
 class IngestEvent(BaseModel):
-    ts: str | None = None
+    ts: str | None = Field(default=None, max_length=40)  # ISO 8601, or epoch seconds/milliseconds
     src_ip: str = Field(min_length=1, max_length=64)
     dst_ip: str = Field(min_length=1, max_length=64)
     protocol: str = Field(default="TCP", max_length=16)
     port: int = Field(ge=0, le=65535)
-    bytes: int = Field(ge=0)
-    flags: str | None = None
+    bytes: int = Field(ge=0, le=2**53)
+    flags: str | None = Field(default=None, max_length=64)
+
+    @field_validator("src_ip", "dst_ip")
+    @classmethod
+    def _valid_ip(cls, value: str) -> str:
+        return str(ip_address(value))
+
+    @field_validator("ts")
+    @classmethod
+    def _iso_timestamp(cls, value: str | None) -> str | None:
+        """The UI expects ISO 8601; the Java ingester sends epoch seconds."""
+        if not value:
+            return None
+        if value.isascii() and value.isdigit():
+            seconds = int(value)
+            if seconds > 100_000_000_000:
+                seconds /= 1000
+            try:
+                return datetime.fromtimestamp(seconds, tz=timezone.utc).isoformat()
+            except (OverflowError, OSError, ValueError) as e:
+                raise ValueError("timestamp out of range") from e
+        datetime.fromisoformat(value)
+        return value
 
 
 class IngestBatch(BaseModel):
@@ -112,12 +148,7 @@ async def ingest(batch: IngestBatch, x_ingest_token: str | None = Header(default
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or missing X-Ingest-Token")
     if batch.events:
         sim.LAST_INGEST_AT = time.time()
-    events = []
-    for ev in batch.events:
-        raw = ev.model_dump()
-        if raw["ts"] and raw["ts"].isdigit():  # Java sends epoch seconds; the UI expects ISO 8601
-            raw["ts"] = datetime.fromtimestamp(int(raw["ts"]), tz=timezone.utc).isoformat()
-        events.append(raw)
+    events = [ev.model_dump() for ev in batch.events]
 
     # Real telemetry is the shared network view: every connected visitor's session
     # classifies it with its own detector and blocklist. The default session always
@@ -145,6 +176,8 @@ async def ws_chat(websocket: WebSocket):
     client_id = session.normalize_client_id(websocket.query_params.get("client"))
     visitor = session.get_or_create(client_id)
     session_id = await manager.connect(websocket, client_id)
+    visitor.connections += 1
+    visitor.client_ip = _client_ip(websocket)
     print(f"[WS] Client connected: {session_id} (session {client_id[:8]})")
 
     # Send welcome message
@@ -154,17 +187,32 @@ async def ws_chat(websocket: WebSocket):
             "role": "agent",
             "content": "🛡️ Q-Guardian OS online. I'm your AI Security Operations assistant. Ask me to show live traffic, analyze threats, or mitigate attacks.",
         })
-        await manager.send_personal(websocket, {"type": "agent_mode", **llm_orchestrator.LAST_MODE})
+        await manager.send_personal(websocket, {"type": "agent_mode", **(visitor.agent_mode or llm_orchestrator.LAST_MODE)})
+        # A reload or reconnect picks up the open case, containment rules and simulation.
+        if state := session_state():
+            await manager.send_personal(websocket, state)
 
     try:
         while True:
-            data = await websocket.receive_json()
+            try:
+                data = await websocket.receive_json()
+            except (json.JSONDecodeError, KeyError, UnicodeDecodeError):
+                data = None  # not JSON, or a binary frame
             visitor.last_seen = time.time()
             with session.use_session(visitor):
-                await handle_ws_message(manager, websocket, session_id, data)
+                try:
+                    await handle_ws_message(manager, websocket, session_id, data)
+                except WebSocketDisconnect:
+                    raise
+                except Exception as e:
+                    # One bad message must not cost the visitor their connection.
+                    print(f"[WS] Error for {session_id}: {type(e).__name__}: {e}")
+                    await manager.send_error(websocket, "Something went wrong handling that. Please try again.")
     except WebSocketDisconnect:
-        manager.disconnect(session_id)
-        print(f"[WS] Client disconnected: {session_id}")
+        pass
     except Exception as e:
-        print(f"[WS] Error for {session_id}: {e}")
+        print(f"[WS] Connection error for {session_id}: {type(e).__name__}: {e}")
+    finally:
         manager.disconnect(session_id)
+        visitor.connections -= 1
+        print(f"[WS] Client disconnected: {session_id}")

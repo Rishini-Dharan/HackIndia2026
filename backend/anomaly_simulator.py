@@ -6,8 +6,7 @@ to all connected WebSocket clients every 500ms.
 
 Features:
   - Realistic baseline traffic with weighted protocol distributions
-  - Global IP blocklist that suppresses threat telemetry from mitigated sources
-  - Post-mitigation dampening to simulate firewall propagation delay
+  - Per-visitor containment rules (block, rate-limit, quarantine) with scope and expiry
   - Proactive workspace mounting on critical threat detection
 """
 
@@ -73,10 +72,6 @@ ATTACK_TYPES = ["DDoS", "SQLi", "XSS", "BruteForce", "PortScan", "C2-Beacon", "D
 SEVERITIES = ["low", "medium", "high", "critical"]
 SEVERITY_WEIGHTS = [0.45, 0.30, 0.18, 0.07]
 
-
-# ── Global State ─────────────────────────────────────────────────
-
-_DAMPENING_DURATION = 5.0  # seconds of gradual threat reduction after block
 
 
 def _random_internal_ip() -> str:
@@ -178,25 +173,13 @@ def _generate_synthetic_baseline_event() -> dict:
     }
 
 
+SIM_ATTACKERS = ["45.33.12.99"] + [f"45.33.12.{n}" for n in range(100, 140)]
+
+
 def _generate_attack_event() -> dict:
-    """Generate a ransomware attack telemetry event from the known attacker IP."""
-    src_ip = "45.33.12.99"
-
-    # If this IP is blocked, check dampening window
-    if src_ip in S().blocked_ips:
-        if S().mitigation_time is not None:
-            elapsed = time.time() - S().mitigation_time
-            if elapsed < _DAMPENING_DURATION:
-                # Gradually reduce threat probability during dampening
-                threat_chance = max(0.0, 1.0 - (elapsed / _DAMPENING_DURATION))
-                if random.random() > threat_chance:
-                    return _generate_baseline_event()
-            else:
-                # Fully dampened — only produce clean traffic
-                return _generate_baseline_event()
-        else:
-            return _generate_baseline_event()
-
+    """One attack event from the current simulated attacker. Containment is applied in
+    process_event, the same way as for any other source."""
+    src_ip = S().sim_attacker
     pools = _replay_pools()
     if pools:
         # One attack family per simulated attack, so the case tells a coherent story.
@@ -211,35 +194,81 @@ def _generate_attack_event() -> dict:
         "protocol": "TCP",
         "port": 445,
         "bytes": random.randint(30000, 65535),
-        "severity": "critical",
-        "is_threat": True,
-        "attack_type": "Ransomware",
-        "score": round(random.uniform(0.95, 0.999), 3),
     }
 
 
 def set_attack_mode(active: bool):
-    S().is_attack_active = active
-    S().attack_family = None  # a new simulated attack picks a new family
-    if not active:
-        S().proactive_triggered = False
+    s = S()
+    s.is_attack_active = active
+    s.attack_family = None  # a new simulated attack picks a new family
+    if active:
+        # A source the operator already contained or dismissed stays that way, so the
+        # next simulated attack comes from a different address.
+        expire_containment()
+        s.sim_attacker = next((ip for ip in SIM_ATTACKERS if ip not in s.blocked_ips and ip not in s.dismissed),
+                              SIM_ATTACKERS[0])
+    else:
+        s.proactive_triggered = False
     print(f"[SIMULATOR] Attack mode updated: {active}")
 
 
-def block_ips(ips: list[str]):
-    """Add IPs to the global blocklist and record mitigation time."""
-    S().blocked_ips.update(ips)
-    S().mitigation_time = time.time()
-    S().proactive_triggered = False  # a new incident after containment opens a new workspace
-    print(f"[SIMULATOR] Blocked IPs: {ips}  (total blocked: {len(S().blocked_ips)})")
+# ── Containment ──────────────────────────────────────────────────
+
+RATE_LIMIT_PASS = 0.10  # a rate-limited source keeps 10% of its traffic
+
+
+def block_ips(ips: list[str], strategy: str = "block", hours: float = 24, scope: str = "global"):
+    """Contain sources until the rule expires."""
+    s = S()
+    now = time.time()
+    for ip in ips:
+        s.blocked_ips.add(ip)
+        s.containment[ip] = {"strategy": strategy, "scope": scope, "hours": hours, "expires": now + hours * 3600}
+        s.pending_cases.pop(ip, None)
+    s.mitigation_time = now
+    s.proactive_triggered = False  # a new incident after containment opens a new workspace
+    print(f"[SIMULATOR] {strategy} {ips} (total contained: {len(s.blocked_ips)})")
+
+
+def unblock_ips(ips: list[str]) -> list[str]:
+    """Remove containment rules; returns the addresses that had one."""
+    s = S()
+    removed = [ip for ip in ips if ip in s.blocked_ips]
+    for ip in removed:
+        s.blocked_ips.discard(ip)
+        s.containment.pop(ip, None)
+        s.detections_by_src.pop(ip, None)  # needs fresh detections before it alerts again
+    return removed
 
 
 def unblock_all():
-    """Clear the blocklist (used on reset/clear)."""
-    S().blocked_ips.clear()
-    S().mitigation_time = None
-    S().proactive_triggered = False
-    print("[SIMULATOR] All IPs unblocked")
+    """Clear every containment rule (used on reset/clear)."""
+    s = S()
+    s.blocked_ips.clear()
+    s.containment.clear()
+    s.mitigation_time = None
+    s.proactive_triggered = False
+
+
+def expire_containment():
+    now = time.time()
+    unblock_ips([ip for ip, rule in S().containment.items() if now >= rule["expires"]])
+
+
+def _is_contained(event: dict) -> bool:
+    """Whether a containment rule drops this event."""
+    s = S()
+    ip = event["src_ip"]
+    if ip not in s.blocked_ips:
+        return False
+    rule = s.containment.get(ip)
+    if rule is None:
+        return True
+    if rule["scope"] == "local" and not _is_private(event["dst_ip"]):
+        return False  # "local" protects internal hosts only
+    if rule["strategy"] == "rate-limit":
+        return random.random() >= RATE_LIMIT_PASS
+    return True
 
 
 # Recent classified events, the only source for topology and containment targets.
@@ -262,6 +291,7 @@ def _is_private(ip: str) -> bool:
 
 def active_attackers(window_s: float = TOPOLOGY_WINDOW_SECONDS) -> list[str]:
     """Sources of unblocked detections in the window, most recent first."""
+    expire_containment()
     cutoff = time.time() - window_s
     seen: dict[str, None] = {}
     counts: Counter = Counter()
@@ -277,6 +307,7 @@ def active_attackers(window_s: float = TOPOLOGY_WINDOW_SECONDS) -> list[str]:
 def build_topology(window_s: float = TOPOLOGY_WINDOW_SECONDS) -> dict:
     """Nodes and edges from real recent detections. With no detections, only
     recently seen internal hosts are returned, marked clean."""
+    expire_containment()
     cutoff = time.time() - window_s
     recent = [ev for t, ev in S().recent_events if t >= cutoff]
     # Same rule as opening a case: a source counts as an attacker only after
@@ -329,39 +360,124 @@ LAST_INGEST_AT: float = 0.0  # time of the last batch received from the Java ing
 INGEST_TAKEOVER_SECONDS = 3.0
 
 
-async def process_event(manager, raw_event: dict) -> dict:
-    """Classify one telemetry event, broadcast it, and mount the investigation
-    workspace the first time a critical threat is seen. Used by both the built-in
-    simulator and the POST /ingest endpoint fed by the Java ingestion service."""
-    if raw_event["src_ip"] in S().blocked_ips:
-        return {"blocked": True, **raw_event}
-    event = S().detector.classify(raw_event)
-    S().recent_events.append((time.time(), event))
-    await manager.broadcast({"type": "telemetry", "data": event})
+DISMISS_SECONDS = 600       # a source marked as a false positive stays quiet this long
+PENDING_CASE_SECONDS = 600  # a queued attacker older than this no longer opens a case
+MAX_PENDING_CASES = 20
+MAX_TRACKED_SOURCES = 5000
 
-    if event["is_threat"] and event["severity"] == "critical":
-        recent = S().detections_by_src.setdefault(event["src_ip"], deque())
-        recent.append(time.time())
-        while recent and time.time() - recent[0] > ALERT_WINDOW_SECONDS:
-            recent.popleft()
-    if (event["is_threat"] and event["severity"] == "critical" and not S().proactive_triggered
-            and len(S().detections_by_src.get(event["src_ip"], ())) >= ALERT_MIN_DETECTIONS):
-        import ws_handler
-        ws_handler.reset_current_workspace(event)
-        ws_handler.save_active_investigation()
-        print(f"[DETECT] {event['attack_type']} from {event['src_ip']} score={event['score']} via {event['detector']}")
+
+def build_incidents() -> list[dict]:
+    """Triage entries from real detections: one per source that passed the alert rule."""
+    expire_containment()
+    s = S()
+    cutoff = time.time() - TOPOLOGY_WINDOW_SECONDS
+    by_src: dict[str, list] = {}
+    for t, ev in s.recent_events:
+        if t >= cutoff and ev["is_threat"]:
+            by_src.setdefault(ev["src_ip"], []).append(ev)
+    incidents = []
+    for src, evs in by_src.items():
+        if len(evs) < ALERT_MIN_DETECTIONS:
+            continue
+        inc_id = f"INC-{src}"
+        kind = Counter(e["attack_type"] for e in evs).most_common(1)[0][0]
+        incidents.append({
+            "id": inc_id, "title": f"{kind} ({len(evs)} detections)", "severity": "critical",
+            "sourceIp": src, "targetIp": evs[-1]["dst_ip"], "timestamp": evs[-1]["ts"],
+            "status": "isolated" if src in s.blocked_ips else "acknowledged" if inc_id in s.acknowledged else "new",
+        })
+    return incidents[::-1]
+
+
+def _record_detection(src: str, now: float) -> int:
+    """Detections from this source inside the alert window, including this one."""
+    by_src = S().detections_by_src
+    if len(by_src) > MAX_TRACKED_SOURCES:
+        for ip in [ip for ip, times in by_src.items() if now - times[-1] > ALERT_WINDOW_SECONDS]:
+            del by_src[ip]
+    recent = by_src.setdefault(src, deque())
+    recent.append(now)
+    while now - recent[0] > ALERT_WINDOW_SECONDS:
+        recent.popleft()
+    return len(recent)
+
+
+async def open_case(manager, event: dict):
+    """Open an investigation for this detection and show it to the visitor."""
+    import ws_handler
+    s = S()
+    ws_handler.reset_current_workspace(event)
+    s.proactive_triggered = True
+    s.pending_cases.pop(event["src_ip"], None)
+    workspace = s.current_workspace
+    print(f"[DETECT] {event['attack_type']} from {event['src_ip']} score={event['score']} via {event['detector']}")
+    await ws_handler.save_case("active", notes="Opened automatically on a critical detection.")
+    await manager.broadcast({
+        "type": "chat",
+        "role": "agent",
+        "content": (
+            f"⚠️ **CRITICAL THREAT DETECTED: {event['attack_type']}**\n\n"
+            f"Source `{event['src_ip']}` → `{event['dst_ip']}:{event['port']}`, "
+            f"score **{event['score']}** (`{event['detector']}`). I have opened investigation "
+            f"workspace **{workspace['id']}** with topology, traffic and containment panels."
+        ),
+    })
+    await manager.broadcast({"type": "workspace_mount", "workspace": workspace})
+
+
+async def open_next_pending_case(manager) -> bool:
+    """After a case closes, open one for an attacker that appeared in the meantime."""
+    s = S()
+    now = time.time()
+    while s.pending_cases:
+        src = next(iter(s.pending_cases))
+        seen_at, event = s.pending_cases.pop(src)
+        if src not in s.blocked_ips and src not in s.dismissed and now - seen_at < PENDING_CASE_SECONDS:
+            await open_case(manager, event)
+            return True
+    return False
+
+
+async def process_event(manager, raw_event: dict) -> dict:
+    """Classify one telemetry event, broadcast it, and open an investigation once a
+    source passes the alert rule. Used by both the built-in simulator and the
+    POST /ingest endpoint fed by the Java ingestion service."""
+    s = S()
+    src = raw_event["src_ip"]
+    now = time.time()
+    s.events_seen += 1
+    if src in s.blocked_ips:
+        expire_containment()
+        if _is_contained(raw_event):
+            return {"blocked": True, **raw_event}
+    event = s.detector.classify(raw_event)
+    s.recent_events.append((now, event))
+    await manager.broadcast({"type": "telemetry", "data": event})
+    if not event["is_threat"]:
+        return event
+
+    s.detections_seen += 1
+    detections = _record_detection(src, now)
+    if src in s.dismissed and now - s.dismissed[src] >= DISMISS_SECONDS:
+        del s.dismissed[src]
+    # Traffic a rule lets through (rate limit, local scope) is already being handled.
+    if detections < ALERT_MIN_DETECTIONS or src in s.blocked_ips or src in s.dismissed:
+        return event
+
+    if not s.proactive_triggered:
+        await open_case(manager, event)
+    elif src != s.attacker_ip and src not in s.pending_cases and len(s.pending_cases) < MAX_PENDING_CASES:
+        # Another case is on screen: say so now, open this one when that case closes.
+        s.pending_cases[src] = (now, event)
         await manager.broadcast({
             "type": "chat",
             "role": "agent",
             "content": (
-                f"⚠️ **CRITICAL THREAT DETECTED: {event['attack_type']}**\n\n"
-                f"Source `{event['src_ip']}` → `{event['dst_ip']}:{event['port']}`, "
-                f"score **{event['score']}** (`{event['detector']}`). I have opened investigation "
-                f"workspace **{S().current_workspace['id']}** with topology, traffic and containment panels."
+                f"⚠️ **Second attacker: {event['attack_type']}** from `{src}` → `{event['dst_ip']}:{event['port']}` "
+                f"(score **{event['score']}**). Its case opens when you close **{s.case_id}**, "
+                f"or say *block {src}* to contain it now."
             ),
         })
-        await manager.broadcast({"type": "workspace_mount", "workspace": S().current_workspace})
-        S().proactive_triggered = True
     return event
 
 
@@ -376,6 +492,12 @@ async def _simulate_tick(manager):
             await process_event(manager, _generate_baseline_event())
 
 
+async def _tick_for(manager, client_id: str):
+    import session
+    with session.use_session(session.get_or_create(client_id)):
+        await _simulate_tick(manager)
+
+
 async def anomaly_simulator(manager):
     """Background task: every 500 ms, generate telemetry for each connected
     visitor's own session, unless the Java ingester is feeding real traffic."""
@@ -385,9 +507,12 @@ async def anomaly_simulator(manager):
         try:
             ingest_live = time.time() - LAST_INGEST_AT < INGEST_TAKEOVER_SECONDS
             if not ingest_live:
-                for client_id in manager.connected_client_ids():
-                    with session.use_session(session.get_or_create(client_id)):
-                        await _simulate_tick(manager)
+                # Concurrent, so one visitor's slow socket or case save doesn't delay the others.
+                results = await asyncio.gather(
+                    *(_tick_for(manager, cid) for cid in manager.connected_client_ids()), return_exceptions=True)
+                for r in results:
+                    if isinstance(r, Exception):
+                        print(f"[SIMULATOR] Tick failed: {type(r).__name__}: {r}")
             session.evict_idle(manager.connected_client_ids())
             await asyncio.sleep(0.5)
         except asyncio.CancelledError:

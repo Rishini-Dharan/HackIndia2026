@@ -5,7 +5,7 @@
  * choose a mitigation strategy, and send the action back up the WebSocket.
  */
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useWebSocketStore } from '../../store/useWebSocketStore'
 import { ShieldAlert, Ban, Gauge, Box, CheckCircle2, Loader2 } from 'lucide-react'
 
@@ -21,13 +21,13 @@ const STRATEGY_META: Record<Strategy, { label: string; icon: React.ReactNode; de
   'rate-limit': {
     label: 'Rate-Limit',
     icon: <Gauge className="w-4 h-4" />,
-    desc: 'Throttle traffic to 10% of normal throughput.',
+    desc: 'Let 10% of the traffic through.',
     color: 'border-amber/40 bg-amber/5 text-amber',
   },
   quarantine: {
     label: 'Quarantine',
     icon: <Box className="w-4 h-4" />,
-    desc: 'Redirect traffic to sandbox for analysis.',
+    desc: 'Isolate the host: drop its traffic and label it quarantined.',
     color: 'border-purple/40 bg-purple/5 text-purple',
   },
 }
@@ -45,6 +45,29 @@ export default function MitigationAction({ props }: { props: Record<string, unkn
   const [scope, setScope] = useState<'global' | 'local'>((props.scope as 'global' | 'local') || 'global')
   const [notes, setNotes] = useState('')
   const [status, setStatus] = useState<'idle' | 'executing' | 'done'>('idle')
+  const [error, setError] = useState('')
+  const blockedIps = useWebSocketStore(s => s.blockedIps)
+  const actionError = useWebSocketStore(s => s.actionError)
+  const errorBefore = useRef<string | undefined>(undefined)
+
+  // Report success only once the rule shows up in the containment list.
+  useEffect(() => {
+    if (status !== 'executing') return
+    if (Array.from(selectedIps).every(ip => blockedIps.has(ip))) {
+      setStatus('done')
+      return
+    }
+    if (actionError && actionError.id !== errorBefore.current) {
+      setError(actionError.text)
+      setStatus('idle')
+      return
+    }
+    const timer = setTimeout(() => {
+      setError('No confirmation from the backend. Check the connection and try again.')
+      setStatus('idle')
+    }, 8000)
+    return () => clearTimeout(timer)
+  }, [status, blockedIps, actionError, selectedIps])
 
   const toggleIp = (ip: string) => {
     const next = new Set(selectedIps)
@@ -60,6 +83,8 @@ export default function MitigationAction({ props }: { props: Record<string, unkn
   const handleExecute = () => {
     if (selectedIps.size === 0) return
 
+    setError('')
+    errorBefore.current = actionError?.id
     setStatus('executing')
 
     sendAction({
@@ -72,8 +97,6 @@ export default function MitigationAction({ props }: { props: Record<string, unkn
       attackType,
     })
 
-    // Simulate execution delay
-    setTimeout(() => setStatus('done'), 1500)
   }
 
   if (status === 'done') {
@@ -200,7 +223,7 @@ export default function MitigationAction({ props }: { props: Record<string, unkn
                 scope === 'global' ? 'bg-cyan/20 text-cyan shadow-sm' : 'text-text-dim hover:text-text'
               }`}
             >
-              Global
+              All traffic
             </button>
             <button
               onClick={() => setScope('local')}
@@ -208,7 +231,7 @@ export default function MitigationAction({ props }: { props: Record<string, unkn
                 scope === 'local' ? 'bg-cyan/20 text-cyan shadow-sm' : 'text-text-dim hover:text-text'
               }`}
             >
-              Local Only
+              Internal hosts
             </button>
           </div>
         </div>
@@ -232,6 +255,8 @@ export default function MitigationAction({ props }: { props: Record<string, unkn
           "
         />
       </div>
+
+      {error && <p className="text-xs text-threat" role="alert">{error}</p>}
 
       {/* Execute Button */}
       <button

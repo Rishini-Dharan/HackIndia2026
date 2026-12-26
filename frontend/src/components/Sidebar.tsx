@@ -2,12 +2,18 @@ import { useState } from 'react'
 import { useWebSocketStore, BACKEND_LABEL } from '../store/useWebSocketStore'
 import { Shield, Wifi, WifiOff, Activity, Trash2, ShieldAlert, Ban, Layers, Search, FileText, Sun, Moon } from 'lucide-react'
 
-export default function Sidebar({ theme, toggleTheme }: { theme: 'dark' | 'light'; toggleTheme: () => void }) {
+export default function Sidebar({ theme, toggleTheme, open, onClose }: {
+  theme: 'dark' | 'light'
+  toggleTheme: () => void
+  open: boolean
+  onClose: () => void
+}) {
   const isConnected = useWebSocketStore(s => s.isConnected)
   const agentMode = useWebSocketStore(s => s.agentMode)
   const widgetCount = useWebSocketStore(s => s.mountedWidgets.length)
   const telemetryCount = useWebSocketStore(s => s.telemetryBuffer.length)
   const clearMessages = useWebSocketStore(s => s.clearMessages)
+  const deleteSavedData = useWebSocketStore(s => s.deleteSavedData)
   const sendMessage = useWebSocketStore(s => s.sendMessage)
   const sendAction = useWebSocketStore(s => s.sendAction)
   const isSimulating = useWebSocketStore(s => s.isSimulating)
@@ -29,7 +35,14 @@ export default function Sidebar({ theme, toggleTheme }: { theme: 'dark' | 'light
   }
 
   return (
-    <aside className="w-64 shrink-0 bg-abyss border-r border-border flex flex-col">
+    <>
+    {open && <div className="fixed inset-0 z-30 bg-black/60 lg:hidden" onClick={onClose} aria-hidden="true" />}
+    <aside
+      id="sidebar"
+      className={`w-64 shrink-0 bg-abyss border-r border-border flex-col lg:static lg:flex ${
+        open ? 'fixed inset-y-0 left-0 z-40 flex' : 'hidden'
+      }`}
+    >
       {/* Brand */}
       <div className="p-5 border-b border-border flex items-center justify-between">
         <div className="flex items-center gap-3">
@@ -82,7 +95,7 @@ export default function Sidebar({ theme, toggleTheme }: { theme: 'dark' | 'light
             {agentMode?.mode === 'llm'
               ? `LLM (${agentMode.model ? agentMode.model.split("/").pop() : agentMode.provider})`
               : agentMode?.mode === 'scripted'
-                ? 'scripted planner (no LLM key)'
+                ? `scripted planner${agentMode.reason ? ` (${agentMode.reason})` : ''}`
                 : agentMode?.mode === 'sandbox'
                   ? 'scripted, in browser'
                   : '...'}
@@ -229,8 +242,18 @@ export default function Sidebar({ theme, toggleTheme }: { theme: 'dark' | 'light
           onClick={clearMessages}
           variant="muted"
         />
+        <QuickBtn
+          icon={<Trash2 className="w-3.5 h-3.5" />}
+          label="Delete Saved Cases"
+          onClick={() => {
+            if (window.confirm('Permanently delete your saved cases and containment rules?')) deleteSavedData()
+          }}
+          disabled={!isConnected}
+          variant="muted"
+        />
       </div>
     </aside>
+    </>
   )
 }
 

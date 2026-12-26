@@ -14,6 +14,7 @@ Supports four modes:
 
 import os
 import json
+import re
 import random
 import time
 from collections import deque
@@ -22,6 +23,8 @@ import httpx
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
+
+from widget_props import clean_props
 
 # ── Configuration ────────────────────────────────────────────────
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
@@ -50,6 +53,8 @@ LAST_MODE: dict = {"mode": "scripted" if LLM_PROVIDER == "mock" else "llm", "pro
 
 def _set_mode(mode: str, provider: str, reason: str = "", model: str = ""):
     LAST_MODE.update(mode=mode, provider=provider, reason=reason, model=model)
+    from session import S
+    S().agent_mode = dict(LAST_MODE)  # per visitor: another visitor's reply may overwrite LAST_MODE
 
 
 class WidgetCall(BaseModel):
@@ -154,8 +159,29 @@ def _live_topology() -> dict:
 def _live_threat_ips(user_text: str = "", proposed: list | None = None) -> list[str]:
     """Containment targets: IPs the operator named, else active attackers."""
     import anomaly_simulator
-    named = [ip for ip in (proposed or []) if isinstance(ip, str) and ip in user_text]
+    from ws_handler import parse_ips
+    named = parse_ips(re.findall(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?!\w|\.\d)", user_text))[0]
     return named or anomaly_simulator.active_attackers()
+
+
+def _live_incidents() -> list[dict]:
+    import anomaly_simulator
+    return anomaly_simulator.build_incidents()
+
+
+def _backend_status() -> list[dict]:
+    """Overview cards from this session's real counters."""
+    import anomaly_simulator
+    from session import S
+    s = S()
+    attackers = anomaly_simulator.active_attackers()
+    return [
+        {"label": "Active attackers", "value": str(len(attackers)), "trendColor": "red" if attackers else "green",
+         "trend": "needs action" if attackers else "clear"},
+        {"label": "Events analyzed", "value": f"{s.events_seen:,}"},
+        {"label": "Detections", "value": f"{s.detections_seen:,}"},
+        {"label": "Contained sources", "value": str(len(s.blocked_ips))},
+    ]
 
 
 async def _mock_route(user_text: str) -> list[dict]:
@@ -206,6 +232,20 @@ async def _mock_route(user_text: str) -> list[dict]:
             },
         ]
 
+    # ── Dashboard / overview ─────────────────────────────────────
+    if any(kw in s for kw in ["dashboard", "overview", "status"]):
+        return [
+            {"type": "chat", "role": "agent", "content": "📊 Current numbers for this session."},
+            {
+                "type": "widget",
+                "action": "mount",
+                "component": "DynamicDashboard",
+                "id": f"overview-{random.randint(1000,9999)}",
+                "props": {"title": "Security Overview", "description": "Live values from this session",
+                          "layoutType": "cards", "data": _backend_status()},
+            },
+        ]
+
     # ── Triage board intents ──────────────────────────────────────
     if any(kw in s for kw in ["triage", "summary", "board", "active threats", "incidents", "list"]):
         return [
@@ -221,36 +261,31 @@ async def _mock_route(user_text: str) -> list[dict]:
                 "id": f"triage-{random.randint(1000,9999)}",
                 "props": {
                     "title": "Incident Triage Board",
-                    "description": "Active anomalies requiring operator attention",
+                    "description": "Sources with repeated detections in the last 10 minutes",
+                    "incidents": _live_incidents(),
                 },
             },
         ]
 
     # ── Active Firewall Rules (Stateful memory check) ──────────────
     if any(kw in s for kw in ["rule", "firewall", "blocked", "active blocks"]):
-        import qdrant_memory
-        mems = qdrant_memory.search_memory("isolate", limit=10, category="mitigation_actions")
+        import anomaly_simulator
+        from session import S
+        anomaly_simulator.expire_containment()
         rows = []
-        for i, m in enumerate(mems):
-            # Parse payload info
+        for i, ip in enumerate(sorted(S().blocked_ips)):
+            rule = S().containment.get(ip, {"strategy": "block", "scope": "global", "expires": time.time()})
             rows.append({
                 "id": f"FW-{100+i}",
-                "ips": ", ".join(m.get("ips", [])) if isinstance(m.get("ips"), list) else str(m.get("ips", "")),
-                "strategy": m.get("strategy", "block").upper(),
-                "timestamp": "Active Ruleset"
-            })
-        if not rows:
-            rows.append({
-                "id": "N/A",
-                "ips": "No active IP blocks registered in Qdrant.",
-                "strategy": "NONE",
-                "timestamp": "N/A"
+                "ips": ip,
+                "strategy": rule["strategy"].upper(),
+                "timestamp": f"{max(0.0, rule['expires'] - time.time()) / 3600:.1f}h left, {rule['scope']}",
             })
         return [
             {
                 "type": "chat",
                 "role": "agent",
-                "content": "🔒 Querying active firewall rules in Qdrant vector memory...",
+                "content": "🔒 These are the containment rules in force for this session.",
             },
             {
                 "type": "widget",
@@ -259,7 +294,7 @@ async def _mock_route(user_text: str) -> list[dict]:
                 "id": f"rules-{random.randint(1000,9999)}",
                 "props": {
                     "title": "Active Firewall Rules",
-                    "description": "Currently enforced IP isolations retrieved from Qdrant",
+                    "description": "Rules currently enforced",
                     "layoutType": "table",
                     "columns": [
                         {"key": "id", "label": "Rule ID"},
@@ -278,7 +313,7 @@ async def _mock_route(user_text: str) -> list[dict]:
             {
                 "type": "chat",
                 "role": "agent",
-                "content": "🖥️ Querying system load metrics and active process list...",
+                "content": "🖥️ Status of this backend. It doesn't collect CPU or memory metrics from hosts.",
             },
             {
                 "type": "widget",
@@ -286,25 +321,10 @@ async def _mock_route(user_text: str) -> list[dict]:
                 "component": "DynamicDashboard",
                 "id": f"system-{random.randint(1000,9999)}",
                 "props": {
-                    "title": "System Performance & Process Board",
-                    "description": "Real-time CPU, RAM, and active processes",
-                    "layoutType": "table",
-                    "columns": [
-                        {"key": "pid", "label": "PID"},
-                        {"key": "process", "label": "Process Name"},
-                        {"key": "cpu", "label": "CPU (%)"},
-                        {"key": "memory", "label": "RAM (MB)"},
-                        {"key": "status", "label": "Status"}
-                    ],
-                    "rows": [
-                        {"pid": "1042", "process": "java TelemetryIngestion --simulate 500", "cpu": "1.2", "memory": "245", "status": "Running"},
-                        {"pid": "1049", "process": "uvicorn main:app --port 8000", "cpu": "0.8", "memory": "112", "status": "Running"},
-                        {"pid": "1055", "process": "node /node_modules/.bin/vite", "cpu": "0.1", "memory": "89", "status": "Running"},
-                        {"pid": "1080", "process": "qdrant_client --in-memory-db", "cpu": "0.5", "memory": "154", "status": "Running"}
-                    ],
-                    "actions": [
-                        {"action": "kill_process", "label": "Kill Process", "style": "danger"}
-                    ]
+                    "title": "Backend Status",
+                    "description": "Live values from this session",
+                    "layoutType": "cards",
+                    "data": _backend_status(),
                 }
             }
         ]
@@ -342,85 +362,16 @@ async def _mock_route(user_text: str) -> list[dict]:
             }
         ]
 
-    # ── Continue / Saved Cases (Stateful Case Resume) ────────────────
+    # ── Saved cases ("continue" reopens one; see ws_handler) ─────────
     if any(kw in s for kw in ["continue", "saved cases", "case", "investigation"]):
         import qdrant_memory
-        mems = qdrant_memory.get_active_investigations()
-        
-        # If we have a saved ransomware case in Qdrant, let's restore it
-        has_saved = len(mems) > 0
-        latest_case = mems[0] if has_saved else {}
-        case_id = latest_case.get("case_id", "INV-412")
-        status = latest_case.get("status", "Active")
-        hypothesis = latest_case.get("hypothesis", "Compromised external endpoint (45.33.12.99) is pushing SMB lateral movement anomalies to encrypt network files.")
-        evidence = latest_case.get("evidence", [
-            "Unusually high bytes transfer (65,535 bytes) on SMB port 445.",
-            "Scripted planner: example evidence for this case template."
-        ])
-        strategy = latest_case.get("strategy", "quarantine")
-        notes = latest_case.get("notes", "Host isolated by operator.")
-
-        return [
-            {
-                "type": "chat",
-                "role": "agent",
-                "content": f"🕵️ **Restoring Investigation Case {case_id} from Qdrant Memory**\n\n"
-                           f"• **Status:** {status.upper()}\n"
-                           f"• **Hypothesis:** {hypothesis}\n"
-                           f"• **Containment Strategy:** {strategy.upper()}\n"
-                           f"• **Operator Notes:** {notes}\n\n"
-                           f"Reassembling investigation workspace widgets...",
-            },
-            {
-                "type": "workspace_mount",
-                "workspace": {
-                    "id": case_id,
-                    "title": f"Investigation Case {case_id}",
-                    "threatType": "Ransomware",
-                    "confidence": 98.0,
-                    "hypothesis": hypothesis,
-                    "evidence": evidence,
-                    "layout": [
-                        {
-                            "component": "LiveTrafficChart",
-                            "id": "traffic-ransomware",
-                            "props": {
-                                "title": "SMB Traffic Spike (Restored)",
-                                "description": "Port 445 activity spike history"
-                            }
-                        },
-                        {
-                            "component": "ThreatTopology",
-                            "id": "topology-ransomware",
-                            "props": {
-                                "title": "Attack Blast Radius (Restored)",
-                                "nodes": [
-                                    {"id": "45.33.12.99", "type": "attacker", "label": "45.33.12.99 (Attacker Node)", "severity": "critical"},
-                                    {"id": "192.168.1.10", "type": "victim", "label": "192.168.1.10 (Compromised Host)", "severity": "high"},
-                                    {"id": "192.168.1.1", "type": "clean", "label": "Gateway", "severity": "low"}
-                                ],
-                                "edges": [
-                                    {"source": "45.33.12.99", "target": "192.168.1.10", "attackType": "Ransomware", "bandwidth": 65535}
-                                ]
-                            }
-                        },
-                        {
-                            "component": "MitigationAction",
-                            "id": "mitigate-ransomware",
-                            "props": {
-                                "title": "Containment Controls (Restored)",
-                                "description": "Select isolation scope and execute block rules",
-                                "threatIps": ["45.33.12.99"],
-                                "attackType": "Ransomware",
-                                "severity": "critical",
-                                "blockDurationHours": 48,
-                                "scope": "global"
-                            }
-                        }
-                    ]
-                }
-            }
-        ]
+        latest = await qdrant_memory.run_async(qdrant_memory.get_latest_investigation)
+        if latest:
+            content = (f"🕵️ Your latest saved case is **{latest['case_id']}** (status **{latest['status']}**).\n\n"
+                       f"{latest['hypothesis']}\n\nSay **continue** to reopen it.")
+        else:
+            content = "No saved cases yet. A case is saved when a source triggers repeated detections; try **Simulate Attack**."
+        return [{"type": "chat", "role": "agent", "content": content}]
 
     # ── Cloud IAM Privilege Escalation Case ──────────────────────────
     if any(kw in s for kw in ["privilege escalation", "cloud iam", "iam anomaly", "cloud attack"]):
@@ -428,13 +379,13 @@ async def _mock_route(user_text: str) -> list[dict]:
             {
                 "type": "chat",
                 "role": "agent",
-                "content": "🛡️ **IAM anomaly detected.** I have proactively composed workspace **INV-771** to investigate suspected privilege escalation attempts on production bucket permissions.",
+                "content": "🛡️ **Example case, not a live detection.** This backend has no cloud audit feed; workspace **INV-771** shows how an IAM investigation would look.",
             },
             {
                 "type": "workspace_mount",
                 "workspace": {
                     "id": "INV-771",
-                    "title": "Cloud IAM Privilege Escalation Case",
+                    "title": "Example: Cloud IAM Privilege Escalation",
                     "threatType": "Privilege Escalation",
                     "confidence": 92.0,
                     "hypothesis": "External actor compromised dev-deployer credentials and is attempting privilege escalation via policy editing.",
@@ -515,24 +466,6 @@ async def _mock_route(user_text: str) -> list[dict]:
                     "blockDurationHours": 24,
                     "scope": "global"
                 },
-            },
-        ]
-
-    # ── Dashboard / overview ─────────────────────────────────────
-    if any(kw in s for kw in ["dashboard", "overview", "status", "summary"]):
-        return [
-            {
-                "type": "chat",
-                "role": "agent",
-                "content": (
-                    "📊 **Security Operations Summary**\n\n"
-                    f"• **Active Threats:** {random.randint(3, 12)}\n"
-                    f"• **Packets Analyzed (24h):** {random.randint(500000, 2000000):,}\n"
-                    f"• **Anomalies Detected:** {random.randint(45, 200)}\n"
-                    f"• **Mitigations Executed:** {random.randint(5, 30)}\n"
-                    f"• **Mean Detection Time:** {random.uniform(0.3, 2.5):.1f}s\n\n"
-                    "Ask me to **show live traffic**, **analyze threats**, or **mitigate attacks** to mount interactive widgets."
-                ),
             },
         ]
 
@@ -677,9 +610,9 @@ def _widget_message(args: dict, user_text: str) -> dict:
         "component": args["component"],
         "id": f"{args['component'].lower()}-{random.randint(1000,9999)}",
         "props": {
-            "title": args.get("title", args["component"]),
+            **clean_props(args["component"], args.get("props")),
+            "title": args.get("title") or args["component"],
             "description": args.get("description", ""),
-            **(args.get("props", {})),
         },
     }
     # Topology always comes from real detections; nodes the model
@@ -691,7 +624,9 @@ def _widget_message(args: dict, user_text: str) -> dict:
         widget_msg["props"]["description"] = topo["summary"]
     # Containment targets: IPs the operator named, else active attackers.
     if args["component"] == "MitigationAction":
-        widget_msg["props"]["threatIps"] = _live_threat_ips(user_text, widget_msg["props"].get("threatIps"))
+        widget_msg["props"]["threatIps"] = _live_threat_ips(user_text)
+    if args["component"] == "IncidentTriageBoard":
+        widget_msg["props"]["incidents"] = _live_incidents()
     return widget_msg
 
 
@@ -705,7 +640,7 @@ async def _openai_compatible_route(user_text: str, *, api_url: str, api_key: str
     # Retrieve related memories from Qdrant
     # Short, relevant context: cases and actions, not raw chat history (which mostly
     # repeats earlier replies), clipped so a long session can't bloat every call.
-    memories = [m for m in qdrant_memory.search_memory(user_text, limit=6)
+    memories = [m for m in await qdrant_memory.run_async(qdrant_memory.search_memory, user_text, limit=6)
                 if m.get("category") != "chat_history"][:3]
     context_str = "\n".join(f"- {m['text'][:160]}" for m in memories)
         

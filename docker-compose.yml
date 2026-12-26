@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   # ─────────────────── Java Telemetry Ingestion ───────────────────
   ingestion:
@@ -34,9 +32,16 @@ services:
       - GROQ_MODEL=${GROQ_MODEL:-openai/gpt-oss-120b}
       - GROQ_BASE_URL=${GROQ_BASE_URL:-https://api.groq.com/openai/v1/chat/completions}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - QDRANT_URL=${QDRANT_URL:-}
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+      # Used when QDRANT_URL is empty; the volume keeps saved cases across rebuilds.
+      - QDRANT_PATH=/data/qdrant
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3}
+    volumes:
+      - qdrant-data:/data
     networks:
       - qguardian-net
     healthcheck:
@@ -59,6 +64,9 @@ services:
         condition: service_healthy
     networks:
       - qguardian-net
+
+volumes:
+  qdrant-data:
 
 networks:
   qguardian-net:

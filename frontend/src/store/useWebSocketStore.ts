@@ -48,6 +48,8 @@ export interface InvestigationWorkspace {
   hypothesis: string
   evidence: string[]
   layout: WidgetDescriptor[]
+  /** Set by whoever owns the case; the banner shows it instead of guessing from chat text. */
+  status?: 'active' | 'neutralized' | 'false_positive'
 }
 
 interface WebSocketState {
@@ -63,13 +65,20 @@ interface WebSocketState {
   isSimulating: boolean
   isMockMode: boolean
   agentMode: AgentMode | null
+  /** Latest rejected action, so a waiting widget can stop waiting. */
+  actionError: { id: string; text: string } | null
 
   connect: (url?: string) => void
   disconnect: () => void
   sendMessage: (content: string) => void
   sendAction: (payload: Record<string, unknown>) => void
   dismissWidget: (widgetId: string) => void
+  /** Empties the chat only. */
   clearMessages: () => void
+  /** Takes the open case off screen; the saved copy stays. */
+  dismissCase: () => void
+  /** Permanently deletes saved cases and containment rules. */
+  deleteSavedData: () => void
   triggerDemoStage: (stage: string) => void
 }
 
@@ -132,6 +141,108 @@ let probeAttempts = 0
 let reconnectAttempts = 0
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 let mockTelemetryTimer: ReturnType<typeof setInterval> | null = null
+
+// ── Sandbox panels ───────────────────────────────────────────────
+// Shared by the sandbox chat and the walkthrough. They describe the sandbox's own
+// simulated state and never claim an action that wasn't taken.
+
+const FALSE_POSITIVE_REPLY = "🕵️ **Case closed as a false positive.** This is your verdict; nothing was verified independently."
+
+/** A statement or an order. Questions, denials and the word "admin" don't close a case. */
+function isFalsePositiveVerdict(text: string): boolean {
+  if (!/\bfalse[ -](positive|alarm)\b|\b(is|was|it'?s|that'?s|as) (a |an )?legitimate\b/i.test(text)) return false
+  if (/\b(not|isn'?t|wasn'?t|never|don'?t|doubt)\b/i.test(text)) return false
+  return /\b(mark|close|dismiss|resolve|classify|treat|flag)\b/i.test(text)
+    || !/^\s*(is|was|are|do|does|did|how|what|why|could|should|would)\b|\?\s*$/i.test(text)
+}
+
+function withWidget(layout: WidgetDescriptor[], widget: WidgetDescriptor): WidgetDescriptor[] {
+  return [...layout.filter(w => w.id !== widget.id), widget]
+}
+
+function caseSource(ws: InvestigationWorkspace): string {
+  for (const w of ws.layout) {
+    const ips = (w.props.threatIps ?? w.props.mitigatedIps) as string[] | undefined
+    if (ips?.length) return ips[0]
+  }
+  return SANDBOX_ATTACKER
+}
+
+function sandboxComparison(ws: InvestigationWorkspace, telemetry: TelemetryEvent[]): WidgetDescriptor {
+  const source = caseSource(ws)
+  const flagged = telemetry.filter(e => e.src_ip === source)
+  const others = telemetry.filter(e => e.src_ip !== source)
+  const avg = (evs: TelemetryEvent[]) =>
+    evs.length ? `${Math.round(evs.reduce((n, e) => n + e.bytes, 0) / evs.length).toLocaleString()} B/event` : 'no events'
+  return {
+    id: 'comparison-widget',
+    component: 'DynamicDashboard',
+    props: {
+      title: 'Baseline Comparison',
+      description: `${source} against all other simulated sources, last ${telemetry.length} events`,
+      layoutType: 'cards',
+      data: [
+        { label: 'Baseline average', value: avg(others) },
+        { label: `${source} average`, value: avg(flagged) },
+      ],
+    },
+    mountedAt: Date.now(),
+  }
+}
+
+function sandboxReport(ws: InvestigationWorkspace, blockedIps: Set<string>): WidgetDescriptor {
+  return {
+    id: 'report-widget',
+    component: 'DynamicDashboard',
+    props: {
+      title: 'Executive Incident Report',
+      description: 'Generated from the browser sandbox (simulated data)',
+      layoutType: 'document',
+      blocks: [
+        { type: 'title', content: `INCIDENT REPORT: ${ws.id} (SANDBOX)` },
+        { type: 'section', content: '1. Overview' },
+        { type: 'paragraph', content: ws.hypothesis },
+        { type: 'section', content: '2. Evidence' },
+        { type: 'list', content: ws.evidence },
+        { type: 'section', content: '3. Actions taken' },
+        { type: 'paragraph', content: blockedIps.size ? `Contained: ${[...blockedIps].join(', ')}.` : 'No containment action has been taken.' },
+      ],
+    },
+    mountedAt: Date.now(),
+  }
+}
+
+function sandboxFalsePositive(ws: InvestigationWorkspace): InvestigationWorkspace {
+  return {
+    ...ws,
+    title: `Closed as a false positive: ${ws.id}`,
+    threatType: 'False Positive',
+    status: 'false_positive',
+    confidence: 0,
+    hypothesis: `The operator judged the activity from ${caseSource(ws)} to be legitimate.`,
+    layout: [{
+      id: 'traffic-ransomware',
+      component: 'LiveTrafficChart',
+      props: { title: 'Live traffic', description: 'All simulated sources' },
+      mountedAt: Date.now(),
+    }],
+  }
+}
+
+/** Triage entries from the sandbox's own simulated detections. */
+function sandboxIncidents(telemetry: TelemetryEvent[], blockedIps: Set<string>) {
+  const bySource = new Map<string, TelemetryEvent[]>()
+  telemetry.filter(e => e.is_threat).forEach(e => bySource.set(e.src_ip, [...(bySource.get(e.src_ip) ?? []), e]))
+  return [...bySource].filter(([, evs]) => evs.length >= 3).map(([ip, evs]) => {
+    const last = evs[evs.length - 1]
+    return {
+      id: `INC-${ip}`, title: `${last.attack_type} (${evs.length} detections)`, severity: 'critical',
+      sourceIp: ip, targetIp: last.dst_ip, timestamp: last.ts, status: blockedIps.has(ip) ? 'isolated' : 'new',
+    }
+  })
+}
+
+const SANDBOX_ATTACKER = '45.33.12.99'
 
 function generateId(): string {
   return Math.random().toString(36).substring(2, 10)
@@ -383,6 +494,14 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
     
     set({
       isMockMode: true,
+      // Drop live state so simulated data is never mixed with it. The backend sends the
+      // open case and containment rules again when it is reachable.
+      isSimulating: false,
+      activeWorkspace: null,
+      mountedWidgets: [],
+      telemetryBuffer: [],
+      blockedIps: new Set<string>(),
+      isTyping: false,
       agentMode: { mode: 'sandbox', provider: 'browser', reason: 'Backend unreachable: telemetry and agent replies are simulated in the browser.' },
       isConnected: true, // Show connected indicator for sandbox
       socket: null
@@ -468,6 +587,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
     isSimulating: false,
     isMockMode: false,
     agentMode: null,
+    actionError: null,
 
     connect: (url?: string) => {
       if (get().isMockMode) return // Already in mock sandbox mode!
@@ -551,6 +671,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
                 } else if (data.action === 'unmount') {
                   set({
                     mountedWidgets: state.mountedWidgets.filter(w => w.id !== data.id),
+                    messages: withoutWidget(state.messages, data.id),
                   })
                 }
                 break
@@ -570,8 +691,44 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
                     ...ws,
                     layout: widgets
                   },
-                  mountedWidgets: widgets
+                  mountedWidgets: widgets,
+                  isTyping: false
                 })
+                break
+              }
+
+              case 'session_state': {
+                const ws = data.workspace as InvestigationWorkspace | null
+                const layout = (ws?.layout || []).map((w: any) => ({
+                  id: w.id || generateId(), component: w.component, props: w.props || {}, mountedAt: Date.now()
+                }))
+                set({
+                  blockedIps: new Set<string>(data.blockedIps || []),
+                  isSimulating: Boolean(data.isSimulating),
+                  ...(ws ? { activeWorkspace: { ...ws, layout }, mountedWidgets: layout } : {}),
+                })
+                break
+              }
+
+              case 'mitigation_removed': {
+                const remaining = new Set(state.blockedIps)
+                ;((data.ips || []) as string[]).forEach(ip => remaining.delete(ip))
+                set({ blockedIps: remaining })
+                break
+              }
+
+              case 'action_error': {
+                const id = generateId()
+                set({
+                  messages: [...state.messages, { id, type: 'chat', role: 'agent', content: data.content || '', timestamp: Date.now() }],
+                  actionError: { id, text: data.content || '' },
+                  isTyping: false,
+                })
+                break
+              }
+
+              case 'session_cleared': {
+                set({ activeWorkspace: null, mountedWidgets: [], blockedIps: new Set<string>(), isSimulating: false, telemetryBuffer: [] })
                 break
               }
 
@@ -585,9 +742,6 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
 
               case 'telemetry': {
                 const event = data.data as TelemetryEvent
-                if (event.is_threat && state.blockedIps.has(event.src_ip)) {
-                  break
-                }
                 const buf = [...state.telemetryBuffer, event]
                 if (buf.length > MAX_TELEMETRY_BUFFER) {
                   buf.splice(0, buf.length - MAX_TELEMETRY_BUFFER)
@@ -720,7 +874,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
           }
         } 
         else if (anyKeyword(s, ["threat", "topology", "blast", "attack", "map", "graph", "radius", "analyze", "analyse"])) {
-          reply = "🔍 Detected 1 attacker node(s) targeting 1 server. Mounting the threat topology blast radius."
+          reply = "🔍 Sandbox example: 1 attacker node(s) targeting 1 server. Mounting the threat topology blast radius."
           widget = {
             id: `topology-${Math.floor(Math.random() * 9000) + 1000}`,
             component: "ThreatTopology",
@@ -746,7 +900,8 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
             component: "IncidentTriageBoard",
             props: {
               title: "Incident Triage Board",
-              description: "Active anomalies requiring operator attention"
+              description: "Simulated detections in this browser",
+              incidents: sandboxIncidents(get().telemetryBuffer, get().blockedIps)
             },
             mountedAt: Date.now()
           }
@@ -776,100 +931,20 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
           }
         }
         else if (anyKeyword(s, ["compare", "comparison", "investigate", "historical"])) {
-          // Morph current workspace if active
           const active = get().activeWorkspace
           if (active) {
-            const has_comp = active.layout.some(w => w.id === "comparison-widget")
-            if (!has_comp) {
-              const compWidget = {
-                id: "comparison-widget",
-                component: "DynamicDashboard",
-                props: {
-                  title: "Historical Baseline Comparison",
-                  description: "Port 445 SMB comparison against yesterday's normal metrics",
-                  layoutType: "cards",
-                  data: [
-                    { label: "Baseline Traffic", value: "12.4 KB/s", trend: "stable" },
-                    { label: "Peak Ingress", value: "98.2 MB/s", trend: "critical" }
-                  ]
-                },
-                mountedAt: Date.now()
-              }
-              newWorkspaceLayout = [...active.layout, compWidget]
-              reply = "📊 **Analyzing historical baselines...** I have appended the **Historical Comparison** panel to your active workspace layout."
-            } else {
-              reply = "Historical Comparison panel is already active in your workspace."
-            }
+            newWorkspaceLayout = withWidget(active.layout, sandboxComparison(active, get().telemetryBuffer))
+            reply = "📊 Compared the flagged source with the rest of the simulated traffic."
           } else {
             reply = "You can run comparison metrics once an active threat workspace is mounted (try clicking **'Simulate Attack'** first)."
           }
         }
-        else if (anyKeyword(s, ["false positive", "legitimate", "admin"])) {
+        else if (isFalsePositiveVerdict(s)) {
           const active = get().activeWorkspace
           if (active) {
-            const revisedWorkspace: InvestigationWorkspace = {
-              id: "INV-412",
-              title: "Investigation Closed: Legitimate Admin Session (False Positive)",
-              threatType: "False Positive",
-              confidence: 0.0,
-              hypothesis: "Initial SMB lateral movement alert was triggered by authorized admin task running backups.",
-              evidence: [
-                "Authorized administrative credentials (domain_admin_alex) used.",
-                "Process parent hash verified against deployment baseline.",
-                "Threat neutralized: classified as Legitimate Activity."
-              ],
-              layout: [
-                {
-                  id: "traffic-ransomware",
-                  component: "LiveTrafficChart",
-                  props: {
-                    title: "Post-Mitigation Stable Traffic",
-                    description: "Port 445 SMB bandwidth check",
-                    mitigatedIps: Array.from(get().blockedIps)
-                  },
-                  mountedAt: Date.now()
-                },
-                {
-                  id: "auth-timeline",
-                  component: "DynamicDashboard",
-                  props: {
-                    title: "Active Authentication Logs",
-                    description: "Verification history of domain_admin_alex credentials",
-                    layoutType: "table",
-                    columns: [
-                      { key: "timestamp", label: "Timestamp" },
-                      { key: "user", label: "User Principle" },
-                      { key: "action", label: "Action Executed" },
-                      { key: "status", label: "Auth Status" }
-                    ],
-                    rows: [
-                      { timestamp: "15:38:12", user: "domain_admin_alex", action: "Kerberos Ticket Grant", status: "Granted" },
-                      { timestamp: "15:39:05", user: "domain_admin_alex", action: "Remote Directory Sync", status: "Authorized" }
-                    ]
-                  },
-                  mountedAt: Date.now()
-                },
-                {
-                  id: "security-baselines",
-                  component: "DynamicDashboard",
-                  props: {
-                    title: "Security Integrity Verification",
-                    description: "Host configuration baselines",
-                    layoutType: "cards",
-                    data: [
-                      { label: "Host Integrity", value: "100%", trend: "stable" },
-                      { label: "Credential Status", value: "Valid Token", trend: "normal" }
-                    ]
-                  },
-                  mountedAt: Date.now()
-                }
-              ]
-            }
-            set({
-              activeWorkspace: revisedWorkspace,
-              mountedWidgets: revisedWorkspace.layout
-            })
-            reply = "🕵️ **Hypothesis Revised & Resolved**\n\nUpon reviewing credential authorization hashes, I have verified that the SMB packets originated from `domain_admin_alex` during a scheduled backup synchronization.\n\nI have marked Case **INV-412** as a **False Positive (Legitimate Activity)** in local memory. I've re-composed the active workspace layout to replace security topology containment tools with the Authentication Verification timeline and Host Integrity panels."
+            const revised = sandboxFalsePositive(active)
+            set({ activeWorkspace: revised, mountedWidgets: revised.layout })
+            reply = FALSE_POSITIVE_REPLY
           } else {
             reply = "There is no active case workspace to revise. Use **'Simulate Attack'** to mount a threat workspace first."
           }
@@ -887,33 +962,11 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
             reply = "No active topology to hide."
           }
         }
-        else if (anyKeyword(s, ["generate report", "executive report", "report"])) {
+        else if (s.includes("report")) {
           const active = get().activeWorkspace
           if (active) {
-            const has_rep = active.layout.some(w => w.id === "report-widget")
-            if (!has_rep) {
-              const repWidget = {
-                id: "report-widget",
-                component: "DynamicDashboard",
-                props: {
-                  title: "Executive Incident Report",
-                  description: "Auto-generated analysis for incident INV-412",
-                  layoutType: "document",
-                  blocks: [
-                    { type: "title", content: "INCIDENT SUMMARY REPORT: INV-412" },
-                    { type: "section", content: "1. Incident Overview" },
-                    { type: "paragraph", content: "At 15:39 UTC, high-speed Java parsing logs flagged anomalous lateral movement traffic originating from high-risk external node 45.33.12.99. Target destination: Internal Server 192.168.1.10." },
-                    { type: "section", content: "2. Mitigation & Remediation Actions" },
-                    { type: "paragraph", content: "Operator executed immediate global isolation on the source endpoint. Outbound connections blocked. Post-mitigation metrics verified normal network levels." }
-                  ]
-                },
-                mountedAt: Date.now()
-              }
-              newWorkspaceLayout = [...active.layout, repWidget]
-              reply = "📝 **Compiling data logs...** I have generated the **Executive Incident Report** document widget and aligned it to your workspace grid."
-            } else {
-              reply = "Executive Report is already mounted in the workspace layout."
-            }
+            newWorkspaceLayout = withWidget(active.layout, sandboxReport(active, get().blockedIps))
+            reply = "📝 Report generated from this sandbox case."
           } else {
             reply = "Please initiate an active investigation first before requesting incident reports."
           }
@@ -953,7 +1006,13 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
 
     sendAction: (payload: Record<string, unknown>) => {
       const { socket, isMockMode } = get()
-      
+
+      // A menu shortcut for something the operator could have typed.
+      if (payload.action === 'chat_command') {
+        get().sendMessage((payload.command as string) || '')
+        return
+      }
+
       if (!isMockMode && socket && socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: 'action', payload }))
         return
@@ -962,16 +1021,16 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
       // Emulate Actions in local mock sandbox
       const action = payload.action as string
       if (action === 'simulate_attack') {
-        set({ isSimulating: true })
+        // The sandbox has a single attacker, so a new run starts with it unblocked.
+        const unblocked = new Set(get().blockedIps)
+        unblocked.delete(SANDBOX_ATTACKER)
+        set({ isSimulating: true, blockedIps: unblocked })
         // Proactive trigger reset
         proactiveTriggered = false
         mitigationTime = null
       } 
       else if (action === 'stop_simulation') {
         set({ isSimulating: false })
-      } 
-      else if (action === 'chat_command') {
-        get().sendMessage((payload.command as string) || '')
       } 
       else if (action === 'unblock_ip') {
         const ips = (payload.ips as string[]) || []
@@ -991,8 +1050,12 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
           set({ messages: [...get().messages, unblockMsg] })
         }, 600)
       }
+      else if (action === 'incident_isolated') {
+        get().sendAction({ action: 'isolate_ip', ips: [String(payload.incidentId).replace(/^INC-/, '')], strategy: 'block' })
+      }
       else if (action === 'isolate_ip') {
         const ips = (payload.ips as string[]) || []
+        if (ips.length === 0) return
         const strategy = (payload.strategy as string) || "block"
         const nextBlocked = new Set(get().blockedIps)
         ips.forEach(ip => nextBlocked.add(ip))
@@ -1025,6 +1088,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
             id: "INV-412",
             title: "Post-Mitigation Monitoring — INV-412",
             threatType: "Ransomware (Neutralized)",
+            status: 'neutralized',
             confidence: 0.0,
             hypothesis: "Threat neutralized. Blocked attacker IPs and transitioning to baseline monitoring.",
             evidence: [
@@ -1101,7 +1165,10 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
 
     dismissWidget: (widgetId: string) => {
       const { mountedWidgets, socket, isMockMode } = get()
-      set({ mountedWidgets: mountedWidgets.filter(w => w.id !== widgetId) })
+      set({
+        mountedWidgets: mountedWidgets.filter(w => w.id !== widgetId),
+        messages: withoutWidget(get().messages, widgetId),
+      })
 
       if (!isMockMode && socket && socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({
@@ -1112,27 +1179,49 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
     },
 
     clearMessages: () => {
-      const { socket, isMockMode } = get()
+      const { activeWorkspace, mountedWidgets } = get()
+      set({ messages: [], isTyping: false, mountedWidgets: activeWorkspace ? mountedWidgets : [] })
+    },
+
+    dismissCase: () => {
       proactiveTriggered = false
-      mitigationTime = null
-      set({ messages: [], mountedWidgets: [], activeWorkspace: null, blockedIps: new Set<string>(), isSimulating: false, telemetryBuffer: [] })
-      
-      if (!isMockMode && socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({
-          type: 'action',
-          payload: { action: 'clear_memory' }
-        }))
-      }
+      set({ activeWorkspace: null, mountedWidgets: [] })
+      if (!get().isMockMode) get().sendAction({ action: 'dismiss_case' })
+    },
+
+    deleteSavedData: () => {
+      set({ messages: [] })
+      get().sendAction({ action: 'clear_memory' })
     },
 
     triggerDemoStage: (stage: string) => {
       const state = get()
-      
-      // Auto-fallback and initialize simulator loop if not already running
+
+      // With a live backend the walkthrough drives the real pipeline.
       if (!state.isMockMode) {
-        set({ isMockMode: true, isConnected: true })
-        startMockTelemetryLoop()
+        if (!state.isConnected) return
+        const threatIps = state.activeWorkspace?.layout.find(w => w.component === 'MitigationAction')?.props.threatIps
+        switch (stage) {
+          case 'attack':
+            set({ isSimulating: true })
+            return state.sendAction({ action: 'simulate_attack' })
+          case 'triage': return state.sendMessage('Open the incident triage board')
+          case 'comparison': return state.sendMessage('Compare with the baseline')
+          case 'block': return state.sendAction({ action: 'isolate_ip', ips: threatIps ?? [], strategy: 'block' })
+          case 'false_positive': return state.sendMessage('This is a false positive')
+          case 'report': return state.sendMessage('Generate incident report')
+        }
+        return
       }
+
+      const active = state.activeWorkspace
+      const exchange = (question: string, answer: string): ChatMessage[] => [
+        ...state.messages,
+        { id: generateId(), type: 'chat', role: 'user', content: question, timestamp: Date.now() },
+        { id: generateId(), type: 'chat', role: 'agent', content: answer, timestamp: Date.now() },
+      ]
+      const needCase = (question: string) =>
+        set({ messages: exchange(question, "There is no open case yet. Run step 1, **Trigger Attack**, first.") })
 
       switch (stage) {
         case 'attack': {
@@ -1224,7 +1313,8 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
             component: "IncidentTriageBoard",
             props: {
               title: "Incident Triage Board",
-              description: "Active anomalies requiring operator attention"
+              description: "Simulated detections in this browser",
+              incidents: sandboxIncidents(state.telemetryBuffer, state.blockedIps)
             },
             mountedAt: Date.now()
           }
@@ -1241,42 +1331,12 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
           break
         }
         case 'comparison': {
-          const active = state.activeWorkspace || {
-            id: "INV-412",
-            title: "Ransomware Lateral Movement Case",
-            threatType: "Ransomware",
-            confidence: 98.0,
-            hypothesis: "Compromised external endpoint (45.33.12.99) is pushing SMB lateral movement anomalies.",
-            evidence: ["Unusually high bytes transfer (65,535 bytes) on SMB port 445."],
-            layout: []
-          }
-
-          const compWidget = {
-            id: "comparison-widget",
-            component: "DynamicDashboard",
-            props: {
-              title: "Historical Baseline Comparison",
-              description: "Port 445 SMB comparison against yesterday's normal metrics",
-              layoutType: "cards",
-              data: [
-                { label: "Baseline Traffic", value: "12.4 KB/s", trend: "stable" },
-                { label: "Peak Ingress", value: "98.2 MB/s", trend: "critical" }
-              ]
-            },
-            mountedAt: Date.now()
-          }
-
-          const baseWidgets = active.layout.filter(w => w.id !== 'comparison-widget')
-          const newLayout = [...baseWidgets, compWidget]
-
+          if (!active) return needCase('Compare baseline metrics')
+          const layout = withWidget(active.layout, sandboxComparison(active, state.telemetryBuffer))
           set({
-            activeWorkspace: { ...active, layout: newLayout },
-            mountedWidgets: newLayout,
-            messages: [
-              ...state.messages,
-              { id: generateId(), type: 'chat', role: 'user', content: 'Compare baseline metrics', timestamp: Date.now() },
-              { id: generateId(), type: 'chat', role: 'agent', content: "📊 **Analyzing historical baselines...** I have appended the **Historical Comparison** panel to your active workspace layout.", timestamp: Date.now() }
-            ]
+            activeWorkspace: { ...active, layout },
+            mountedWidgets: layout,
+            messages: exchange('Compare baseline metrics', "📊 Compared the flagged source with the rest of the simulated traffic."),
           })
           break
         }
@@ -1290,115 +1350,18 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
           break
         }
         case 'false_positive': {
-          const revisedWorkspace: InvestigationWorkspace = {
-            id: "INV-412",
-            title: "Investigation Closed: Legitimate Admin Session (False Positive)",
-            threatType: "False Positive",
-            confidence: 0.0,
-            hypothesis: "Initial SMB lateral movement alert was triggered by authorized admin task running backups.",
-            evidence: [
-              "Authorized administrative credentials (domain_admin_alex) used.",
-              "Process parent hash verified against deployment baseline.",
-              "Threat neutralized: classified as Legitimate Activity."
-            ],
-            layout: [
-              {
-                id: "traffic-ransomware",
-                component: "LiveTrafficChart",
-                props: {
-                  title: "Post-Mitigation Stable Traffic",
-                  description: "Port 445 SMB bandwidth check",
-                  mitigatedIps: Array.from(state.blockedIps)
-                },
-                mountedAt: Date.now()
-              },
-              {
-                id: "auth-timeline",
-                component: "DynamicDashboard",
-                props: {
-                  title: "Active Authentication Logs",
-                  description: "Verification history of domain_admin_alex credentials",
-                  layoutType: "table",
-                  columns: [
-                    { key: "timestamp", label: "Timestamp" },
-                    { key: "user", label: "User Principle" },
-                    { key: "action", label: "Action Executed" },
-                    { key: "status", label: "Auth Status" }
-                  ],
-                  rows: [
-                    { timestamp: "15:38:12", user: "domain_admin_alex", action: "Kerberos Ticket Grant", status: "Granted" },
-                    { timestamp: "15:39:05", user: "domain_admin_alex", action: "Remote Directory Sync", status: "Authorized" }
-                  ]
-                },
-                mountedAt: Date.now()
-              },
-              {
-                id: "security-baselines",
-                component: "DynamicDashboard",
-                props: {
-                  title: "Security Integrity Verification",
-                  description: "Host configuration baselines",
-                  layoutType: "cards",
-                  data: [
-                    { label: "Host Integrity", value: "100%", trend: "stable" },
-                    { label: "Credential Status", value: "Valid Token", trend: "normal" }
-                  ]
-                },
-                mountedAt: Date.now()
-              }
-            ]
-          }
-          set({
-            activeWorkspace: revisedWorkspace,
-            mountedWidgets: revisedWorkspace.layout,
-            messages: [
-              ...state.messages,
-              { id: generateId(), type: 'chat', role: 'user', content: 'Is this a false positive?', timestamp: Date.now() },
-              { id: generateId(), type: 'chat', role: 'agent', content: "🕵️ **Hypothesis Revised & Resolved**\n\nUpon reviewing credential authorization hashes, I have verified that the SMB packets originated from `domain_admin_alex` during a scheduled backup synchronization.\n\nI have marked Case **INV-412** as a **False Positive (Legitimate Activity)** in local memory. I've re-composed the active workspace layout to replace security topology containment tools with the Authentication Verification timeline and Host Integrity panels.", timestamp: Date.now() }
-            ]
-          })
+          if (!active) return needCase('This is a false positive')
+          const revised = sandboxFalsePositive(active)
+          set({ activeWorkspace: revised, mountedWidgets: revised.layout, messages: exchange('This is a false positive', FALSE_POSITIVE_REPLY) })
           break
         }
         case 'report': {
-          const active = state.activeWorkspace || {
-            id: "INV-412",
-            title: "Ransomware Lateral Movement Case",
-            threatType: "Ransomware",
-            confidence: 98.0,
-            hypothesis: "Compromised external endpoint (45.33.12.99) is pushing SMB lateral movement anomalies.",
-            evidence: ["Unusually high bytes transfer (65,535 bytes) on SMB port 445."],
-            layout: []
-          }
-
-          const repWidget = {
-            id: "report-widget",
-            component: "DynamicDashboard",
-            props: {
-              title: "Executive Incident Report",
-              description: "Auto-generated analysis for incident INV-412",
-              layoutType: "document",
-              blocks: [
-                { type: "title", content: "INCIDENT SUMMARY REPORT: INV-412" },
-                { type: "section", content: "1. Incident Overview" },
-                { type: "paragraph", content: "At 15:39 UTC, high-speed Java parsing logs flagged anomalous lateral movement traffic originating from high-risk external node 45.33.12.99. Target destination: Internal Server 192.168.1.10." },
-                { type: "section", content: "2. Mitigation & Remediation Actions" },
-                { type: "paragraph", content: "Operator executed immediate global isolation on the source endpoint. Outbound connections blocked. Post-mitigation metrics verified normal network levels." }
-              ]
-            },
-            mountedAt: Date.now()
-          }
-
-          const baseWidgets = active.layout.filter(w => w.id !== 'report-widget')
-          const newLayout = [...baseWidgets, repWidget]
-
+          if (!active) return needCase('Generate incident report')
+          const layout = withWidget(active.layout, sandboxReport(active, state.blockedIps))
           set({
-            activeWorkspace: { ...active, layout: newLayout },
-            mountedWidgets: newLayout,
-            messages: [
-              ...state.messages,
-              { id: generateId(), type: 'chat', role: 'user', content: 'Generate report for INV-412', timestamp: Date.now() },
-              { id: generateId(), type: 'chat', role: 'agent', content: "📝 **Compiling data logs...** I have generated the **Executive Incident Report** document widget and aligned it to your workspace grid.", timestamp: Date.now() }
-            ]
+            activeWorkspace: { ...active, layout },
+            mountedWidgets: layout,
+            messages: exchange('Generate incident report', "📝 Report generated from this sandbox case."),
           })
           break
         }
@@ -1406,6 +1369,13 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
     },
   }
 })
+
+/** Remove a closed widget from the message it is attached to. */
+function withoutWidget(messages: ChatMessage[], widgetId: string): ChatMessage[] {
+  return messages.map(m => m.widgets?.some(w => w.id === widgetId)
+    ? { ...m, widgets: m.widgets.filter(w => w.id !== widgetId) }
+    : m)
+}
 
 function anyKeyword(text: string, list: string[]): boolean {
   return list.some(k => text.indexOf(k) !== -1)
