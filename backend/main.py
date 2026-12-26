@@ -208,7 +208,7 @@ async def _report_missed_events(visitor: session.Session) -> None:
     missed, visitor.missed_events, visitor.last_missed_notice = visitor.missed_events, 0, now
     print(f"[INGEST] Skipped {missed} events for a slow connection.")
     await manager.broadcast(agent_message(
-        f"⚠️ Your connection is slow, so **{missed:,}** network events were skipped. They were not analyzed for you."))
+        f"⚠️ Your connection was slow, so **{missed:,}** network events were skipped. They were not analyzed for you."))
 
 
 def _validate_events(raw_events: list[Any]) -> tuple[list[RawEvent], list[dict[str, Any]]]:
@@ -242,8 +242,8 @@ async def ingest(batch: IngestBatch) -> dict[str, Any]:
     async def classify_for(client_id: str) -> int:
         visitor = session.get_or_create(client_id)
         with session.use_session(visitor):
-            await _report_missed_events(visitor)
             results = [await sim.process_event(manager, raw.copy()) for raw in events]
+            await _report_missed_events(visitor)  # the browser has caught up
         return sum(bool(result.get("is_threat")) for result in results)
 
     threats = await classify_for(session.DEFAULT_CLIENT_ID)

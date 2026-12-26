@@ -254,6 +254,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
         const ws = new WebSocket(withToken(wsUrl))
 
         ws.onopen = () => {
+          if (get().socket !== ws) return ws.close() // replaced by a newer connection
           console.log('[WS] Connected')
           reconnectAttempts = 0
           set({ socket: ws, isConnected: true, isMockMode: false })
@@ -432,6 +433,8 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
         }
 
         ws.onclose = () => {
+          // A replaced connection must not switch off the current one or the sandbox.
+          if (get().socket !== ws) return
           console.log('[WS] Disconnected')
           set({ socket: null, isConnected: false, agentMode: null })
 
@@ -465,8 +468,8 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
         mockTelemetryTimer = null
       }
       const ws = get().socket
-      if (ws) ws.close()
       set({ socket: null, isConnected: false, isMockMode: false, agentMode: null })
+      if (ws) ws.close()
     },
 
     sendMessage: (content: string) => {
@@ -607,11 +610,14 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
 
         // Send confirmation chat message
         sandboxLater(() => {
+          // The rule may have been removed since.
+          const blocked = get().blockedIps
+          if (!ips.some(ip => blocked.has(ip))) return
           // As on the backend, a case closes only when its own source is contained.
           const active = get().activeWorkspace
           const isOpen = active !== null && (active.status ?? 'active') === 'active'
           // A case whose rule ended can be contained again.
-          const closesCase = active !== null && active.status !== 'false_positive' && ips.includes(caseSource(active))
+          const closesCase = active !== null && active.status !== 'false_positive' && ips.includes(caseSource(active)) && blocked.has(caseSource(active))
           const outcome = closesCase ? `\n\nCase **${active.id}** is marked as neutralized.`
             : isOpen ? `\n\n⚠️ Case **${active.id}** is still open: its attacker \`${caseSource(active)}\` is not contained.` : ''
           const confirmMsg: ChatMessage = {
