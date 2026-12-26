@@ -242,3 +242,16 @@ body {
   border-color: var(--color-border-glow);
   box-shadow: 0 0 20px rgba(8, 145, 178, 0.08);
 }
+
+/* ── Reduced Motion ────────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  /* SVG <animate> ignores the rules above. */
+  .pulse-ring { display: none; }
+}

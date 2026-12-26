@@ -31,6 +31,7 @@ def session_state() -> dict | None:
     return {
         "type": "session_state",
         "blockedIps": sorted(visitor.blocked_ips),
+        "quarantinedIps": sorted(ip for ip, rule in visitor.containment.items() if rule.strategy == "quarantine"),
         "isSimulating": visitor.is_attack_active,
         "workspace": visitor.current_workspace if has_case() else None,
     }

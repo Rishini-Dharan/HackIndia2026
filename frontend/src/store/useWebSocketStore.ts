@@ -53,6 +53,13 @@ function cancelSandboxTimers() {
   sandboxTimers.clear()
 }
 
+/** The quarantined addresses after a containment rule was applied to these. */
+function withStrategy(quarantined: Set<string>, ips: string[], strategy: unknown): Set<string> {
+  const next = new Set(quarantined)
+  ips.forEach(ip => (strategy === 'quarantine' ? next.add(ip) : next.delete(ip)))
+  return next
+}
+
 function generateId(): string {
   return Math.random().toString(36).substring(2, 10)
 }
@@ -225,6 +232,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
     activeWorkspace: null,
     isTyping: false,
     blockedIps: new Set<string>(),
+    quarantinedIps: new Set<string>(),
     isSimulating: false,
     isMockMode: false,
     agentMode: null,
@@ -338,6 +346,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
                 const layout = mountLayout(ws?.layout)
                 set({
                   blockedIps: new Set<string>(data.blockedIps || []),
+                  quarantinedIps: new Set<string>(data.quarantinedIps || []),
                   isSimulating: Boolean(data.isSimulating),
                   ...(ws ? { activeWorkspace: { ...ws, layout }, mountedWidgets: layout } : {}),
                 })
@@ -395,6 +404,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
 
                 set({
                   blockedIps: newBlocked,
+                  quarantinedIps: withStrategy(state.quarantinedIps, mitigatedIps, data.strategy),
                   telemetryBuffer: cleanedBuffer,
                   ...(data.requestId ? { actionResult: { requestId: data.requestId, ok: true, text: '' } } : {}),
                 })
@@ -582,6 +592,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
         set({
           isSimulating: false,
           blockedIps: nextBlocked,
+          quarantinedIps: withStrategy(get().quarantinedIps, ips, strategy),
           telemetryBuffer: cleanedBuffer,
           ...(payload.requestId ? { actionResult: { requestId: String(payload.requestId), ok: true, text: '' } } : {}),
         })
@@ -646,7 +657,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
     },
 
     dismissCase: () => {
-      proactiveTriggered = false
+      // The sandbox alerts once per simulation, so a dismissed case stays dismissed.
       set({ activeWorkspace: null, mountedWidgets: [] })
       if (!get().isMockMode) get().sendAction({ action: 'dismiss_case' })
     },

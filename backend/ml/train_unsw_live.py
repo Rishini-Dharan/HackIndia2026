@@ -111,7 +111,6 @@ def main():
     assert (np.array(model["family"]["classes"])[fam_raw.argmax(1)] == family.predict(sample)).all(), "family export mismatch"
 
     # Replay sample: held-out test flows only.
-    rng = np.random.default_rng(SEED)
     parts = [te[te["attack_cat"] == "Normal"].sample(REPLAY_NORMAL, random_state=SEED)]
     for cat, n in REPLAY_ATTACKS.items():
         rows = te[te["attack_cat"] == cat]

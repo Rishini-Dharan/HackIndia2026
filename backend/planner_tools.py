@@ -107,7 +107,7 @@ Widget choice:
 
 DynamicDashboard props by layoutType:
 - cards: data [{label, value, trend?, trendColor?: green|red|neutral}]
-- table: columns [{key, label}], rows [...], actions? [{action, label, style?: default|danger}]
+- table: columns [{key, label}], rows [...], actions? [{action: isolate_ip|unblock_ip}] (buttons for rows that show one IP address)
 - form: fields [{name, label, type: text|number|slider|toggle, value, min?, max?}]
 - document: blocks [{type: title|section|paragraph|keyvalue|list, content}]
 

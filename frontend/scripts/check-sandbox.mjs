@@ -25,7 +25,8 @@ const timers = new Map()
 let nextId = 1
 globalThis.setTimeout = (run, ms) => (timers.set(nextId, { run, ms }), nextId++)
 globalThis.clearTimeout = id => timers.delete(id)
-globalThis.setInterval = () => 0
+let tick = () => {}  // the latest interval: the simulated traffic
+globalThis.setInterval = run => { tick = run; return 0 }
 globalThis.clearInterval = () => {}
 /** Runs every waiting timer of this length and returns how many there were. */
 const fire = ms => {
@@ -66,6 +67,22 @@ fire(600)
 fire(1500)
 assert.equal(state().activeWorkspace, null, 'no simulated case after going live')
 assert.equal(state().messages.length, messages, 'no simulated replies after going live')
+
+state().disconnect()
+state().connect()
+sockets.at(-1).onclose()
+state().sendAction({ action: 'simulate_attack' })
+tick()
+fire(800)
+assert.ok(state().activeWorkspace, 'a simulated attack opens a case')
+state().dismissCase()
+tick()
+fire(800)
+assert.equal(state().activeWorkspace, null, 'a dismissed case stays dismissed during the attack')
+state().sendAction({ action: 'simulate_attack' })
+tick()
+fire(800)
+assert.ok(state().activeWorkspace, 'a new simulation opens a new case')
 
 process.stdout.write('Sandbox walkthrough and switch to live work\n')
 process.exit(0)

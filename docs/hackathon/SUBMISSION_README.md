@@ -36,8 +36,8 @@ To make it as easy as possible for the judges to comprehend the full power of Q-
 Juries do not need to navigate separate containment menus to block threat IPs. In the **Threat Topology** panel:
 - **Click the red Attacker bubble** (`45.33.12.99`). 
 - A premium, context-aware menu appears offering a prominent **"Block Attacker IP"** action.
-- Clicking block instantly stops the telemetry simulator, drops the traffic lines on the chart, and changes the node's visual state to green/blocked (`🛡️`).
-- You can click it again to **"Unblock & Restore IP"** and watch traffic resume!
+- Clicking block drops the attacker's traffic, ends the simulated attack while normal traffic continues, and changes the node's visual state to green/blocked (`🛡️`).
+- You can click it again to **"Unblock & Restore IP"** and have its traffic analyzed again.
 
 ---
 

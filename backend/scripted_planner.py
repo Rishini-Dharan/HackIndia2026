@@ -4,6 +4,7 @@ its budget is spent.
 """
 
 import random
+import re
 import time
 from collections.abc import Awaitable, Callable
 
@@ -12,6 +13,7 @@ import qdrant_memory
 from models import ContainmentRule, PlannerMessage
 from planner_tools import backend_status, live_incidents, live_threat_ips, live_topology, widget_id
 from session import current_session
+from widget_props import ROW_ACTIONS, ROW_ADDRESS
 
 
 async def _traffic(user_text: str) -> list[PlannerMessage]:
@@ -103,6 +105,7 @@ async def _firewall_rules(user_text: str) -> list[PlannerMessage]:
             "ips": ip,
             "strategy": rule.strategy.upper(),
             "timestamp": f"{max(0.0, rule.expires - time.time()) / 3600:.1f}h left, {rule.scope}",
+            ROW_ADDRESS: ip,
         })
     return [
         {
@@ -125,7 +128,8 @@ async def _firewall_rules(user_text: str) -> list[PlannerMessage]:
                     {"key": "strategy", "label": "Strategy"},
                     {"key": "timestamp", "label": "Status"}
                 ],
-                "rows": rows
+                "rows": rows,
+                "actions": [ROW_ACTIONS["unblock_ip"]],
             }
         }
     ]
@@ -148,39 +152,6 @@ async def _backend_health(user_text: str) -> list[PlannerMessage]:
                 "description": "Live values from this session",
                 "layoutType": "cards",
                 "data": backend_status(),
-            }
-        }
-    ]
-
-
-async def _operator_profile(user_text: str) -> list[PlannerMessage]:
-    return [
-        {
-            "type": "chat",
-            "role": "agent",
-            "content": "📝 Rendering professional profile and security operator resume creator UI...",
-        },
-        {
-            "type": "widget",
-            "action": "mount",
-            "component": "DynamicDashboard",
-            "id": widget_id("resume"),
-            "props": {
-                "title": "Professional Operator Profile",
-                "description": "Dynamic GenUI resume document preview",
-                "layoutType": "document",
-                "blocks": [
-                    {"type": "title", "content": "Alex Mercer - Senior DevSecOps & SOC Architect"},
-                    {"type": "section", "content": "Professional Summary"},
-                    {"type": "paragraph", "content": "Highly accomplished cybersecurity professional specializing in Stateful AI Ops, real-time telemetry streaming, and reactive dashboard architectures. Proven expertise in building low-latency WebSocket orchestration nodes and integrating vector memory structures for automated threat containment."},
-                    {"type": "section", "content": "Technical Proficiencies"},
-                    {"type": "keyvalue", "content": {"Languages": "Java, Python, TypeScript, Go", "AI Systems": "OpenAI, Groq Cloud, Qdrant Vector DB, Sentence Embeddings", "Infrastructure": "Kubernetes, Docker, FastAPI, React/Zustand"}},
-                    {"type": "section", "content": "Professional Experience"},
-                    {"type": "list", "content": [
-                        "Lead Security Architect @ Q-Guardian Enterprise: Maintained Conversational SOC operating system, reducing threat mitigation latency to < 1.5 seconds.",
-                        "Security Ingestion Engineer @ Defense-AI: Engineered Java-based packet log parse engines parsing millions of concurrent packet strings."
-                    ]}
-                ]
             }
         }
     ]
@@ -380,7 +351,7 @@ async def _architecture(user_text: str) -> list[PlannerMessage]:
                 "⚙️ Great question! Here's how I work under the hood:\n\n"
                 "**1. Conversational Layer** — You send messages via WebSocket to my FastAPI backend. I process your intent using an LLM (Groq/OpenAI) or my built-in reasoning engine.\n\n"
                 "**2. Dynamic UI Composition** — Instead of returning text, I emit structured tool calls that mount React components directly in your chat canvas. The workspace literally reshapes around your investigation.\n\n"
-                "**3. Stateful Memory** — Every interaction, mitigation, and investigation is embedded into Qdrant vector memory using Gemini embeddings. I can recall past cases and learn from operator decisions.\n\n"
+                "**3. Stateful Memory** — Every interaction, mitigation, and investigation is embedded into Qdrant vector memory. I can recall past cases and learn from operator decisions.\n\n"
                 "**4. Real-time Telemetry** — A background simulator (representing a Java high-speed ingestion pipeline) continuously pushes network events over WebSocket, keeping my charts live.\n\n"
                 "**5. Proactive Detection** — When anomaly scores cross thresholds, I automatically compose and mount investigation workspaces without being asked."
             ),
@@ -428,7 +399,9 @@ GREETINGS = ["hi", "hello", "hey", "greetings", "good morning", "good afternoon"
 
 
 def _mentions(*keywords: str) -> Callable[[str], bool]:
-    return lambda text: any(keyword in text for keyword in keywords)
+    """Whole words, with common endings: "attack" matches "attackers", "block" not "unblock"."""
+    pattern = re.compile(rf"\b(?:{'|'.join(map(re.escape, keywords))})(?:e?s|e?d|e?rs?|ing)?\b")
+    return lambda text: pattern.search(text) is not None
 
 
 def _greets(text: str) -> bool:
@@ -436,18 +409,19 @@ def _greets(text: str) -> bool:
 
 
 # The first match wins, so the order matters: "live attack map" is about traffic. Keywords
-# match inside words too, and are compared with the lower-cased message.
+# are compared with the lower-cased message.
 INTENTS: list[tuple[Callable[[str], bool], Callable[[str], Awaitable[list[PlannerMessage]]]]] = [
     # First, because these requests usually name the attack or the traffic too.
-    (_mentions("block rule", "block rules", "block list", "blocklist", "active blocks"), _firewall_rules),
+    # "Blocked" asks what is contained now; "block" asks to contain something.
+    (_mentions("block rule", "block list", "blocklist", "active blocks", "unblock", "blocked", "isolated",
+               "quarantined", "contained", "rate-limited"), _firewall_rules),
     (_mentions("mitigate", "block", "isolate", "quarantine", "rate-limit", "rate limit"), _mitigation),
     (_mentions("traffic", "monitor", "live", "stream", "packets", "bandwidth", "network"), _traffic),
     (_mentions("threat", "topology", "blast", "attack", "map", "graph", "radius", "analyze", "analyse"), _topology),
     (_mentions("dashboard", "overview", "status"), _overview),
     (_mentions("triage", "summary", "board", "active threats", "incidents", "list"), _triage),
-    (_mentions("rule", "firewall", "blocked"), _firewall_rules),
+    (_mentions("rule", "firewall"), _firewall_rules),
     (_mentions("process", "system", "load", "cpu"), _backend_health),
-    (_mentions("resume", "cv", "profile", "creator"), _operator_profile),
     (_mentions("continue", "saved cases", "case", "investigation"), _saved_cases),
     (_mentions("privilege escalation", "cloud iam", "iam anomaly", "cloud attack"), _iam_example),
     (_mentions("action", "respond"), _mitigation),

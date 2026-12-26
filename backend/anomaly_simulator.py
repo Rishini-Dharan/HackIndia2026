@@ -295,12 +295,15 @@ async def announce_expired_rules(manager: ConnectionManager) -> None:
 
 
 def _is_contained(event: RawEvent) -> bool:
-    """Whether a containment rule drops this event."""
+    """Whether a containment rule drops this event. Rules act on what a source sends; a
+    quarantine also drops what is sent to the address."""
     visitor = current_session()
-    ip = event["src_ip"]
-    if ip not in visitor.blocked_ips:
+    target_rule = visitor.containment.get(event["dst_ip"])
+    if target_rule and target_rule.strategy == "quarantine" and (target_rule.scope == "global" or _is_private(event["dst_ip"])):
+        return True
+    if event["src_ip"] not in visitor.blocked_ips:
         return False
-    rule = visitor.containment.get(ip)
+    rule = visitor.containment.get(event["src_ip"])
     if rule is None:
         return True
     if rule.scope == "local" and not _is_private(event["dst_ip"]):
@@ -482,7 +485,7 @@ async def process_event(manager: ConnectionManager, raw_event: RawEvent) -> Clas
     src = raw_event["src_ip"]
     now = time.time()
     visitor.events_seen += 1
-    if src in visitor.blocked_ips:
+    if src in visitor.blocked_ips or raw_event["dst_ip"] in visitor.blocked_ips:
         expire_containment()
         await announce_expired_rules(manager)
         if _is_contained(raw_event):

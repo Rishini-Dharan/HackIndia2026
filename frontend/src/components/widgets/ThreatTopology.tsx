@@ -6,7 +6,7 @@
  * Edges: animated dashed lines showing traffic flow.
  */
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Server, Shield, ShieldAlert, Search, X, Layers } from 'lucide-react'
 import { useWebSocketStore } from '../../store/useWebSocketStore'
 
@@ -49,6 +49,19 @@ export default function ThreatTopology({ props }: { props: Record<string, unknow
   const [contextMenu, setContextMenu] = useState<{ x: number, y: number, node: TopoNode & { isBlocked?: boolean } } | null>(null)
   const sendAction = useWebSocketStore(s => s.sendAction)
   const blockedIps = useWebSocketStore(s => s.blockedIps)
+  const quarantinedIps = useWebSocketStore(s => s.quarantinedIps)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const openedFrom = useRef<SVGGElement | null>(null)
+
+  // Keyboard users land in the menu when it opens, and back on the node when it closes.
+  useEffect(() => {
+    if (contextMenu) menuRef.current?.focus()
+  }, [contextMenu])
+
+  const closeMenu = () => {
+    setContextMenu(null)
+    openedFrom.current?.focus()
+  }
 
   const dynamicNodes = useMemo(() => {
     return nodes.map(n => {
@@ -67,7 +80,8 @@ export default function ThreatTopology({ props }: { props: Record<string, unknow
 
   const dynamicEdges = useMemo(() => {
     return edges.map(e => {
-      if (blockedIps.has(e.source) || blockedIps.has(e.target)) {
+      // Only a quarantine also stops traffic sent to the address.
+      if (blockedIps.has(e.source) || (blockedIps.has(e.target) && quarantinedIps.has(e.target))) {
         return {
           ...e,
           bandwidth: 0,
@@ -76,7 +90,7 @@ export default function ThreatTopology({ props }: { props: Record<string, unknow
       }
       return e
     })
-  }, [edges, blockedIps])
+  }, [edges, blockedIps, quarantinedIps])
 
   // Layout: position nodes in a force-like radial arrangement
   const positions = useMemo(() => {
@@ -200,22 +214,34 @@ export default function ThreatTopology({ props }: { props: Record<string, unknow
             const filterAttr = node.type === 'attacker' ? 'url(#glow-red)'
               : node.type === 'victim' ? 'url(#glow-amber)' : undefined
 
+            const openMenu = (from: SVGGElement) => {
+              openedFrom.current = from
+              setTooltip({ x: 0, y: 0, node: null })
+              setContextMenu({ x: pos.x, y: pos.y, node })
+            }
+
             return (
               <g
                 key={node.id}
+                role="button"
+                tabIndex={0}
+                aria-label={`${node.label}, ${node.type}. Open actions`}
+                onKeyDown={e => {
+                  if (e.key !== 'Enter' && e.key !== ' ') return
+                  e.preventDefault()
+                  openMenu(e.currentTarget)
+                }}
                 onMouseEnter={() => {
                   if (!contextMenu) setTooltip({ x: pos.x, y: pos.y, node })
                 }}
                 onMouseLeave={() => setTooltip({ x: 0, y: 0, node: null })}
-                onClick={() => {
-                  setTooltip({ x: 0, y: 0, node: null })
-                  setContextMenu({ x: pos.x, y: pos.y, node })
-                }}
+                onClick={e => openMenu(e.currentTarget)}
                 className={`cursor-pointer ${contextMenu?.node.id === node.id ? 'opacity-100' : contextMenu ? 'opacity-30' : ''} transition-opacity duration-300`}
               >
                 {/* Pulse ring for attackers */}
                 {node.type === 'attacker' && (
                   <circle
+                    className="pulse-ring"
                     cx={pos.x}
                     cy={pos.y}
                     r={r + 6}
@@ -308,6 +334,11 @@ export default function ThreatTopology({ props }: { props: Record<string, unknow
         {/* Context Menu */}
         {contextMenu && (
           <div
+            ref={menuRef}
+            tabIndex={-1}
+            role="group"
+            aria-label={`Actions for ${contextMenu.node.id}`}
+            onKeyDown={e => { if (e.key === 'Escape') closeMenu() }}
             className="absolute z-20 glass-card shadow-2xl border border-white/10 rounded-xl overflow-hidden backdrop-blur-md w-52"
             style={{
               left: `${(contextMenu.x / 600) * 100}%`,
@@ -325,7 +356,8 @@ export default function ThreatTopology({ props }: { props: Record<string, unknow
                 {contextMenu.node.id}
               </span>
               <button
-                onClick={() => setContextMenu(null)}
+                onClick={closeMenu}
+                aria-label="Close"
                 className="w-5 h-5 rounded hover:bg-white/10 flex items-center justify-center text-text-dim hover:text-text cursor-pointer"
               >
                 <X className="w-3 h-3" />
@@ -338,7 +370,7 @@ export default function ThreatTopology({ props }: { props: Record<string, unknow
                   <button
                     onClick={() => {
                       sendAction({ action: 'isolate_ip', ips: [contextMenu.node.id], strategy: 'block' })
-                      setContextMenu(null)
+                      closeMenu()
                     }}
                     className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-text hover:bg-threat/10 hover:text-threat rounded-lg transition-colors cursor-pointer text-left font-semibold"
                   >
@@ -348,7 +380,7 @@ export default function ThreatTopology({ props }: { props: Record<string, unknow
                   <button
                     onClick={() => {
                       sendAction({ action: 'chat_command', command: 'Investigate ' + contextMenu.node.id })
-                      setContextMenu(null)
+                      closeMenu()
                     }}
                     className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-text hover:bg-white/5 rounded-lg transition-colors cursor-pointer text-left"
                   >
@@ -363,7 +395,7 @@ export default function ThreatTopology({ props }: { props: Record<string, unknow
                 <button
                   onClick={() => {
                     sendAction({ action: 'unblock_ip', ips: [contextMenu.node.id] })
-                    setContextMenu(null)
+                    closeMenu()
                   }}
                   className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-text hover:bg-green/10 hover:text-green rounded-lg transition-colors cursor-pointer text-left font-semibold"
                 >
@@ -378,7 +410,7 @@ export default function ThreatTopology({ props }: { props: Record<string, unknow
                   <button
                     onClick={() => {
                       sendAction({ action: 'isolate_ip', ips: [contextMenu.node.id], strategy: 'quarantine' })
-                      setContextMenu(null)
+                      closeMenu()
                     }}
                     className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-text hover:bg-amber/10 hover:text-amber rounded-lg transition-colors cursor-pointer text-left"
                   >
@@ -388,7 +420,7 @@ export default function ThreatTopology({ props }: { props: Record<string, unknow
                   <button
                     onClick={() => {
                       sendAction({ action: 'chat_command', command: 'Compare baselines' })
-                      setContextMenu(null)
+                      closeMenu()
                     }}
                     className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-text hover:bg-white/5 rounded-lg transition-colors cursor-pointer text-left"
                   >
@@ -403,7 +435,7 @@ export default function ThreatTopology({ props }: { props: Record<string, unknow
                 <button
                   onClick={() => {
                     sendAction({ action: 'chat_command', command: 'Compare baselines' })
-                    setContextMenu(null)
+                    closeMenu()
                   }}
                   className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-text hover:bg-white/5 rounded-lg transition-colors cursor-pointer text-left"
                 >
@@ -415,7 +447,7 @@ export default function ThreatTopology({ props }: { props: Record<string, unknow
               <button
                 onClick={() => {
                   sendAction({ action: 'chat_command', command: 'triage' })
-                  setContextMenu(null)
+                  closeMenu()
                 }}
                 className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-text hover:bg-white/5 border-t border-white/5 mt-1 rounded-lg transition-colors cursor-pointer text-left text-text-muted"
               >

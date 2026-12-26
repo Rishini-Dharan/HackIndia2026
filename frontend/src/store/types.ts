@@ -64,6 +64,8 @@ export interface WebSocketState {
   activeWorkspace: InvestigationWorkspace | null
   isTyping: boolean
   blockedIps: Set<string>
+  /** Contained in both directions. May keep old entries, so check blockedIps too. */
+  quarantinedIps: Set<string>
   isSimulating: boolean
   isMockMode: boolean
   agentMode: AgentMode | null
