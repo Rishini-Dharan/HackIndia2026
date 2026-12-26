@@ -13,7 +13,7 @@ export function withWidget(layout: WidgetDescriptor[], widget: WidgetDescriptor)
   return [...layout.filter(w => w.id !== widget.id), widget]
 }
 
-function caseSource(ws: InvestigationWorkspace): string {
+export function caseSource(ws: InvestigationWorkspace): string {
   for (const w of ws.layout) {
     const ips = (w.props.threatIps ?? w.props.mitigatedIps) as string[] | undefined
     if (ips?.length) return ips[0]
@@ -163,7 +163,7 @@ export function sandboxContainedCase(ips: string[], strategy: string): Investiga
     threatType: "Ransomware (Neutralized)",
     status: 'neutralized',
     confidence: 0.0,
-    hypothesis: "Threat neutralized. Blocked attacker IPs and transitioning to baseline monitoring.",
+    hypothesis: `${SANDBOX_ATTACKER} is contained. Watching for simulated traffic to return to baseline.`,
     evidence: [
       `Mitigation strategy '${strategy}' applied to ${ips.length} IPs.`,
       "Attack mode disabled — simulator producing clean traffic only.",

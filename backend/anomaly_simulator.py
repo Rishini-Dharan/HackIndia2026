@@ -243,7 +243,6 @@ def block_ips(ips: list[str], strategy: Strategy = "block", hours: float = 24, s
         visitor.blocked_ips.add(ip)
         visitor.containment[ip] = ContainmentRule(strategy=strategy, scope=scope, hours=hours, expires=now + hours * 3600)
         visitor.pending_cases.pop(ip, None)
-    visitor.mitigation_time = now
     print(f"[SIMULATOR] {strategy} {ips} (total contained: {len(visitor.blocked_ips)})")
 
 
@@ -274,7 +273,6 @@ def unblock_all() -> None:
     visitor = current_session()
     visitor.blocked_ips.clear()
     visitor.containment.clear()
-    visitor.mitigation_time = None
 
 
 def expire_containment() -> None:
@@ -542,18 +540,24 @@ async def anomaly_simulator(manager: ConnectionManager) -> None:
     visitor's own session, unless the Java ingester is feeding real traffic."""
     import session
     print("[SIMULATOR] Anomaly simulator started (500ms interval, per session)")
+    ticks: dict[str, asyncio.Task[None]] = {}
     while True:
         try:
             simulate = time.time() - LAST_INGEST_AT >= INGEST_TAKEOVER_SECONDS
-            # Concurrent, so one visitor's slow socket doesn't delay the others.
-            outcomes = await asyncio.gather(
-                *(_tick_for(manager, cid, simulate) for cid in manager.connected_client_ids()), return_exceptions=True)
-            for outcome in outcomes:
-                if isinstance(outcome, Exception):
-                    print(f"[SIMULATOR] Tick failed: {error_name(outcome)}")
+            for cid, tick in list(ticks.items()):
+                if tick.done():
+                    del ticks[cid]
+                    if not tick.cancelled() and (error := tick.exception()):
+                        print(f"[SIMULATOR] Tick failed: {error_name(error)}")
+            # One task per visitor, never waited for: a slow socket delays only its own visitor,
+            # who gets no new tick until the last one is through.
+            for cid in manager.connected_client_ids() - ticks.keys():
+                ticks[cid] = asyncio.create_task(_tick_for(manager, cid, simulate))
             session.evict_idle(manager.connected_client_ids())
             await asyncio.sleep(0.5)
         except asyncio.CancelledError:
+            for tick in ticks.values():
+                tick.cancel()
             print("[SIMULATOR] Anomaly simulator stopped.")
             raise
         except Exception as e:

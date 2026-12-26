@@ -10,7 +10,7 @@ from connections import ConnectionManager, agent_message
 from models import ContainmentRequest
 from panels import widget
 from session import current_session
-from workspace import finish, remember, show_case, start_saving_case, temporary_storage_note
+from workspace import NEUTRALIZED, finish, remember, show_case, start_saving_case, temporary_storage_note
 
 RESULT_TEXT = {"block": "blocked", "rate-limit": f"rate-limited to {anomaly_simulator.RATE_LIMIT_PASS:.0%}",
                "quarantine": "quarantined"}
@@ -25,10 +25,12 @@ def _post_mitigation_workspace(request: ContainmentRequest, outcome: str) -> dic
     return {
         "id": visitor.case_id,
         "title": f"Post-Mitigation Monitoring — {visitor.case_id}",
-        "threatType": f"{visitor.current_workspace.get('threatType', 'Threat')} (Neutralized)",
+        "threatType": f"{visitor.current_workspace.get('threatType', 'Threat').removesuffix(NEUTRALIZED)}{NEUTRALIZED}",
         "status": "neutralized",
         "confidence": 0.0,
-        "hypothesis": f"{visitor.attacker_ip} is {RESULT_TEXT[request.strategy]}. Watching for traffic to return to baseline.",
+        "hypothesis": (  # past tense: a saved case outlives the rule
+            f"{visitor.attacker_ip} was {RESULT_TEXT[request.strategy]} at {clock()} for {request.duration}h. "
+            "Watching for traffic to return to baseline."),
         "evidence": [*visitor.last_evidence, outcome],
         "layout": [
             widget("LiveTrafficChart", "post-mitigation-traffic", title="Post-Mitigation Traffic Monitor",
@@ -61,7 +63,9 @@ async def contain(manager: ConnectionManager, websocket: WebSocket, session_id: 
     case_id, attacker = visitor.case_id, visitor.attacker_ip
     case_open = visitor.case_status == "active"
     anomaly_simulator.block_ips(request.ips, request.strategy, request.duration, request.scope)
-    contained_case = case_open and attacker in visitor.blocked_ips
+    # A neutralized case can be contained again, for example after its rule ended.
+    contained_case = (case_open and attacker in visitor.blocked_ips) or (
+        visitor.case_status == "neutralized" and attacker in request.ips)
     outcome = f"{addresses} {result} at {clock()} for {request.duration}h ({request.scope} scope)."
     visitor.actions_taken.append(outcome + (f" Notes: {request.notes}" if request.notes else ""))
     simulation_over = visitor.is_attack_active and visitor.sim_attacker in visitor.blocked_ips

@@ -111,7 +111,8 @@ async def _firewall_rules(user_text: str) -> list[PlannerMessage]:
         {
             "type": "chat",
             "role": "agent",
-            "content": "🔒 These are the containment rules in force for this session.",
+            "content": ("🔒 These are the containment rules in force for this session." if rows else
+                        "🔓 Nothing is contained in this session, so there are no rules to show."),
         },
         {
             "type": "widget",
@@ -398,9 +399,9 @@ async def _fallback(user_text: str) -> list[PlannerMessage]:
 GREETINGS = ["hi", "hello", "hey", "greetings", "good morning", "good afternoon", "good evening", "sup", "yo", "howdy", "hola"]
 
 
-def _mentions(*keywords: str) -> Callable[[str], bool]:
+def _mentions(*keywords: str, endings: str = "(?:e?s|e?d|e?rs?|ing)?") -> Callable[[str], bool]:
     """Whole words, with common endings: "attack" matches "attackers", "block" not "unblock"."""
-    pattern = re.compile(rf"\b(?:{'|'.join(map(re.escape, keywords))})(?:e?s|e?d|e?rs?|ing)?\b")
+    pattern = re.compile(rf"\b(?:{'|'.join(map(re.escape, keywords))}){endings}\b")
     return lambda text: pattern.search(text) is not None
 
 
@@ -412,9 +413,10 @@ def _greets(text: str) -> bool:
 # are compared with the lower-cased message.
 INTENTS: list[tuple[Callable[[str], bool], Callable[[str], Awaitable[list[PlannerMessage]]]]] = [
     # First, because these requests usually name the attack or the traffic too.
-    # "Blocked" asks what is contained now; "block" asks to contain something.
-    (_mentions("block rule", "block list", "blocklist", "active blocks", "unblock", "blocked", "isolated",
-               "quarantined", "contained", "rate-limited"), _firewall_rules),
+    (_mentions("block rule", "block list", "blocklist", "active blocks", "unblock"), _firewall_rules),
+    # "Block" asks to contain something, even next to "isolated". "Blocked" alone asks what is contained now.
+    (_mentions("mitigate", "block", "isolate", "quarantine", "rate-limit", "rate limit", endings=""), _mitigation),
+    (_mentions("blocked", "isolated", "quarantined", "contained", "rate-limited"), _firewall_rules),
     (_mentions("mitigate", "block", "isolate", "quarantine", "rate-limit", "rate limit"), _mitigation),
     (_mentions("traffic", "monitor", "live", "stream", "packets", "bandwidth", "network"), _traffic),
     (_mentions("threat", "topology", "blast", "attack", "map", "graph", "radius", "analyze", "analyse"), _topology),

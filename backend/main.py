@@ -227,16 +227,14 @@ async def ingest(batch: IngestBatch) -> dict[str, Any]:
     # Real telemetry is the shared network view: every connected visitor's session
     # classifies it with its own detector and blocklist. The default session always
     # does too, so the response reflects detections even with nobody watching.
-    threats = 0
-    targets = [session.DEFAULT_CLIENT_ID, *sorted(manager.connected_client_ids() - {session.DEFAULT_CLIENT_ID})]
-    for client_id in targets:
+    async def classify_for(client_id: str) -> int:
         with session.use_session(session.get_or_create(client_id)):
-            found = 0
-            for raw in events:
-                result = await sim.process_event(manager, raw.copy())
-                found += bool(result.get("is_threat"))
-        if client_id == session.DEFAULT_CLIENT_ID:
-            threats = found
+            results = [await sim.process_event(manager, raw.copy()) for raw in events]
+        return sum(bool(result.get("is_threat")) for result in results)
+
+    # Side by side, so a slow browser delays only its own visitor.
+    others = sorted(manager.connected_client_ids() - {session.DEFAULT_CLIENT_ID})
+    threats, *_ = await asyncio.gather(*(classify_for(client_id) for client_id in [session.DEFAULT_CLIENT_ID, *others]))
     summary: dict[str, Any] = {"accepted": len(events), "threats": threats}
     if rejected:
         summary |= {"rejected": len(rejected), "errors": rejected[:MAX_REPORTED_ERRORS]}
@@ -289,6 +287,10 @@ async def _serve_visitor(websocket: WebSocket, address: str | None) -> None:
             except (json.JSONDecodeError, KeyError, UnicodeDecodeError):
                 message = None  # not JSON, or a binary frame
             visitor.last_seen = time.time()
+            if not session.allow_message(visitor):
+                print(f"[WS] Closing {session_id}: too many messages.")
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                break
             with session.use_session(visitor):
                 try:
                     await handle_ws_message(manager, websocket, session_id, message)

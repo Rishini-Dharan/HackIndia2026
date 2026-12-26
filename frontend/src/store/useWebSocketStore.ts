@@ -12,7 +12,7 @@ import { create } from 'zustand'
 import { BACKEND_URL, withToken } from './config'
 import {
   FALSE_POSITIVE_REPLY, SANDBOX_ALERT, SANDBOX_ATTACKER, generateAttackEvent, generateBaselineEvent, sandboxCase,
-  sandboxComparison, sandboxContainedCase, sandboxFalsePositive, sandboxIncidents, sandboxReply, sandboxReport, withWidget,
+  caseSource, sandboxComparison, sandboxContainedCase, sandboxFalsePositive, sandboxIncidents, sandboxReply, sandboxReport, withWidget,
 } from './sandbox'
 import type { ChatMessage, InvestigationWorkspace, TelemetryEvent, WebSocketState, WidgetDescriptor } from './types'
 
@@ -60,6 +60,12 @@ function withStrategy(quarantined: Set<string>, ips: string[], strategy: unknown
   return next
 }
 
+/** Whether a sandbox containment rule drops this attack event. */
+function isDropped(event: TelemetryEvent, { blockedIps, quarantinedIps }: Pick<WebSocketState, 'blockedIps' | 'quarantinedIps'>) {
+  return Boolean(event.is_threat) && (blockedIps.has(event.src_ip)
+    || (blockedIps.has(event.dst_ip) && quarantinedIps.has(event.dst_ip)))
+}
+
 function generateId(): string {
   return Math.random().toString(36).substring(2, 10)
 }
@@ -93,7 +99,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
         }
 
         // Proactive workspace mount on first threat event
-        if (!proactiveTriggered && att.is_threat && !state.blockedIps.has(att.src_ip)) {
+        if (!proactiveTriggered && att.is_threat && !isDropped(att, state)) {
           proactiveTriggered = true
           
           sandboxLater(() => {
@@ -123,8 +129,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
         }
       }
 
-      // Filter events from blocked IPs
-      const filtered = events.filter(e => !(e.is_threat && state.blockedIps.has(e.src_ip)))
+      const filtered = events.filter(e => !isDropped(e, state))
       
       const newBuf = [...state.telemetryBuffer, ...filtered]
       if (newBuf.length > MAX_TELEMETRY_BUFFER) {
@@ -582,15 +587,16 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
         const nextBlocked = new Set(get().blockedIps)
         ips.forEach(ip => nextBlocked.add(ip))
         
-        mitigationTime = Date.now()
-        
+        const attackerContained = ips.includes(SANDBOX_ATTACKER)
+        if (attackerContained) mitigationTime = Date.now()
+
         // Flush threat telemetry from blocked IPs so chart drops immediately
         const cleanedBuffer = get().telemetryBuffer.filter(
           (evt: TelemetryEvent) => !(evt.is_threat && nextBlocked.has(evt.src_ip))
         )
 
         set({
-          isSimulating: false,
+          ...(attackerContained ? { isSimulating: false } : {}),
           blockedIps: nextBlocked,
           quarantinedIps: withStrategy(get().quarantinedIps, ips, strategy),
           telemetryBuffer: cleanedBuffer,
@@ -599,21 +605,24 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
 
         // Send confirmation chat message
         sandboxLater(() => {
+          // As on the backend, a case closes only when its own source is contained.
+          const active = get().activeWorkspace
+          const isOpen = active !== null && (active.status ?? 'active') === 'active'
+          const closesCase = isOpen && ips.includes(caseSource(active))
+          const outcome = closesCase ? `\n\nCase **${active.id}** is marked as neutralized.`
+            : isOpen ? `\n\n⚠️ Case **${active.id}** is still open: its attacker \`${caseSource(active)}\` is not contained.` : ''
           const confirmMsg: ChatMessage = {
             id: generateId(),
             type: 'chat',
             role: 'agent',
-            content: `✅ **Mitigation Executed**\n\n**Strategy:** ${strategy.toUpperCase()}\n**IPs Isolated:** ${ips.join(', ')}\n**Status:** All firewall rules applied successfully.\n\nTraffic from these sources has been blocked. I have logged this containment status into local memory and marked case **INV-412** as neutralized.\n\n🔄 Recomposing workspace to post-mitigation monitoring view...`,
+            content: `✅ **Containment applied in the sandbox**\n\n**Strategy:** ${strategy.toUpperCase()}\n**IPs:** ${ips.join(', ')}${outcome}`,
             timestamp: Date.now()
           }
 
-          // Recompose workspace to post-mitigation dashboard layout
-          const postMitigationWorkspace = sandboxContainedCase(ips, strategy)
-
+          const contained = closesCase ? sandboxContainedCase(ips, strategy) : null
           set({
             messages: [...get().messages, confirmMsg],
-            activeWorkspace: postMitigationWorkspace,
-            mountedWidgets: postMitigationWorkspace.layout
+            ...(contained ? { activeWorkspace: contained, mountedWidgets: contained.layout } : {}),
           })
         }, 1500)
       }

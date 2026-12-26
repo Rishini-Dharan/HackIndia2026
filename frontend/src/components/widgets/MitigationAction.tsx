@@ -27,7 +27,7 @@ const STRATEGY_META: Record<Strategy, { label: string; icon: React.ReactNode; de
   quarantine: {
     label: 'Quarantine',
     icon: <Box className="w-4 h-4" />,
-    desc: 'Isolate the host: drop its traffic and label it quarantined.',
+    desc: 'Isolate the host: drop traffic to and from it.',
     color: 'border-purple/40 bg-purple/5 text-purple',
   },
 }

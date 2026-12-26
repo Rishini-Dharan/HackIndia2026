@@ -22,6 +22,7 @@ from models import ClassifiedEvent, SavedCase
 from session import current_session
 
 T = TypeVar("T")
+NEUTRALIZED = " (Neutralized)"  # suffix of a contained case's threat type
 
 TEMPLATE_EVIDENCE = ["No live detection yet: workspace opened from the demo template."]
 
@@ -194,22 +195,6 @@ def remember(fn: Callable[..., T], *args: Any, **kwargs: Any) -> Future[T]:
     return future
 
 
-def remember_history(**memory: Any) -> None:
-    """Chat and widget history. Dropped when the store can't keep up, so it never delays cases."""
-    pending = current_session().pending_history
-    future = qdrant_memory.submit_low_priority(qdrant_memory.add_memory, **memory)
-    if future is not None:
-        pending.add(future)
-        future.add_done_callback(pending.discard)
-
-
-async def discard_pending_history() -> None:
-    """Before a delete: cancel queued history and wait only for writes already running."""
-    for future in list(current_session().pending_history):
-        if not future.cancel():
-            await finish(future)
-
-
 async def finish(future: Future[T]) -> T:
     """Wait for a write. Cancelling the wait does not cancel the write."""
     return await asyncio.shield(asyncio.wrap_future(future))
@@ -263,6 +248,25 @@ def warn_if_unsaved(manager: ConnectionManager, future: Future[bool], case_id: s
     task.add_done_callback(_background_tasks.discard)
 
 
+def _offer_containment_again() -> None:
+    """A saved case outlives its containment rule, which ends with its duration or the session.
+    Say so and offer a new one, instead of showing the source as contained."""
+    visitor = current_session()
+    workspace, source = visitor.current_workspace, visitor.attacker_ip
+    if visitor.case_status != "neutralized" or source in visitor.blocked_ips:
+        return
+    note = f"{source} was contained earlier. That rule has ended, so its traffic is analyzed again."
+    workspace["title"] = f"Containment ended: {visitor.case_id}"
+    workspace["hypothesis"] = f"{visitor.hypothesis} {note}"  # the saved text may say it is blocked
+    workspace["layout"] = [
+        {"component": "LiveTrafficChart", "id": "restored-traffic",
+         "props": {"title": f"Traffic from {source}", "description": "Traffic since the containment ended"}},
+        {"component": "MitigationAction", "id": "restored-containment",
+         "props": {"title": "Contain again", "description": note, "threatIps": [source], "severity": "high",
+                   "attackType": workspace["threatType"].removesuffix(NEUTRALIZED), "blockDurationHours": 24, "scope": "global"}},
+    ]
+
+
 async def restore_latest_investigation(manager: ConnectionManager, websocket: WebSocket) -> bool:
     """Reopen the most recently saved case exactly as it was stored. Returns False
     when nothing restorable is saved, so the planner can answer instead."""
@@ -298,9 +302,10 @@ async def restore_latest_investigation(manager: ConnectionManager, websocket: We
     edges = [edge for w in workspace["layout"] for edge in w["props"].get("edges") or []]
     visitor.attacker_ip = workspace.pop("attackerIp", None) or (edges[0]["source"] if edges else visitor.attacker_ip)
     visitor.victim_ip = workspace.pop("victimIp", None) or (edges[0]["target"] if edges else visitor.victim_ip)
+    _offer_containment_again()
     saved_at = case.timestamp[:19].replace("T", " ") or "earlier"
     await manager.send_personal(websocket, agent_message(
         f"Restored **{case.case_id}** from Qdrant memory (saved {saved_at} UTC, status **{case.status}**).\n\n"
-        f"**Hypothesis:** {case.hypothesis}\n\n**Last step:** {case.notes}"))
+        f"**Hypothesis:** {workspace['hypothesis']}\n\n**Last step:** {case.notes}"))
     await show_case(manager, websocket)
     return True
