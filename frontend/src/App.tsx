@@ -64,7 +64,7 @@ export default function App() {
               <InvestigationBanner />
               
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-                {mountedWidgets.map(widget => (
+                {mountedWidgets.filter(w => w.component !== 'VerdictPrompt').map(widget => (
                   <div key={widget.id} className="widget-enter">
                     <WidgetRenderer descriptor={widget} />
                   </div>

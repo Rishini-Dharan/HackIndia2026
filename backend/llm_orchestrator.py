@@ -678,9 +678,7 @@ async def _openai_compatible_route(user_text: str, *, api_url: str, api_key: str
     except Exception as e:
         status = f"HTTP {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else type(e).__name__
         record_call(provider, model, started, time.time(), error=status)
-        if isinstance(e, httpx.HTTPStatusError):
-            print(f"[LLM] HTTP Error from provider: {e.response.text}")
-        raise
+        raise  # plan_investigation logs the provider's error code; its full text can quote the visitor
 
     choice = data["choices"][0]
     cut_off = choice.get("finish_reason") == "length"
@@ -807,7 +805,9 @@ _llm_call_times: deque = deque()
 # x-ratelimit-reset-tokens on every response (and retry-after on a 429). Call sizes
 # vary with how much memory context a visitor has, so counting calls alone can't
 # prevent 429s; checking the reported token budget can.
-MIN_TOKENS_FOR_CALL = int(os.getenv("MIN_TOKENS_FOR_CALL", "1800"))
+# Default: a full answer plus the prompt, which is about 900 tokens and up to 1,000 with notes.
+PROMPT_TOKENS_ESTIMATE = 1000
+MIN_TOKENS_FOR_CALL = int(os.getenv("MIN_TOKENS_FOR_CALL") or settings.llm_max_output_tokens + PROMPT_TOKENS_ESTIMATE)
 # Groq meters tokens per model, so each model in the fallback chain has its own budget.
 _token_budgets: dict[str, dict] = {}
 
@@ -902,7 +902,7 @@ async def plan_investigation(user_text: str) -> list[dict]:
             _set_mode("llm", provider, model=model or "")
             return result
         except Exception as e:
-            print(f"[LLM] {provider} {model or ''} error: {e}. Trying the next option.")
+            print(f"[LLM] {provider} {model or ''} error: {_describe_error(e)}. Trying the next option.")
             last_error = f"{provider} request failed: {_describe_error(e)}"
     _set_mode("scripted", "mock", last_error or "shared LLM budget busy, try again in a minute")
     return await _mock_route(user_text)

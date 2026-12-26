@@ -41,6 +41,9 @@ class Settings(BaseModel):
     rate_limit_pass: float = Field(default=0.10, ge=0, le=1)  # share of traffic a rate-limited source keeps
     max_ips_per_action: int = Field(default=50, ge=1)
 
+    # Memory
+    max_queued_history: int = Field(default=200, ge=1)  # chat history writes beyond this are dropped
+
     # Planner calls. Reasoning models spend part of the output cap on reasoning.
     llm_max_output_tokens: int = Field(default=2048, ge=64)
     llm_timeout_seconds: float = Field(default=30, gt=0)

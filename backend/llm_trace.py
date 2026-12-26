@@ -55,4 +55,4 @@ def record_call(provider: str, model: str, started: float, ended: float, usage: 
     tokens = {"input": int(usage.get("prompt_tokens") or 0), "output": int(usage.get("completion_tokens") or 0)}
     print(f"[LLM] {provider} {model} {(ended - started) * 1000:.0f}ms in={tokens['input']} out={tokens['output']} {error or 'ok'}")
     if settings.langfuse_public_key and settings.langfuse_secret_key.get_secret_value():
-        qdrant_memory.submit(_send, _otlp_span(provider, model, started, ended, tokens, error))
+        qdrant_memory.submit_low_priority(_send, _otlp_span(provider, model, started, ended, tokens, error))

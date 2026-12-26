@@ -13,6 +13,7 @@ import ThreatTopology from './widgets/ThreatTopology'
 import MitigationAction from './widgets/MitigationAction'
 import IncidentTriageBoard from './widgets/IncidentTriageBoard'
 import DynamicDashboard from './widgets/DynamicDashboard'
+import VerdictPrompt from './widgets/VerdictPrompt'
 import { X, Minimize2, Maximize2, Activity, Network, ShieldAlert, AlertCircle, LayoutDashboard } from 'lucide-react'
 import { Component as ReactComponent, useState } from 'react'
 import { motion } from 'framer-motion'
@@ -25,6 +26,7 @@ const WIDGET_REGISTRY: Record<string, React.ComponentType<{ props: Record<string
   MitigationAction,
   IncidentTriageBoard,
   DynamicDashboard,
+  VerdictPrompt,
 }
 
 const WIDGET_ICONS: Record<string, React.ReactNode> = {
@@ -33,6 +35,7 @@ const WIDGET_ICONS: Record<string, React.ReactNode> = {
   MitigationAction: <ShieldAlert className="w-3.5 h-3.5" />,
   IncidentTriageBoard: <AlertCircle className="w-3.5 h-3.5" />,
   DynamicDashboard: <LayoutDashboard className="w-3.5 h-3.5" />,
+  VerdictPrompt: <AlertCircle className="w-3.5 h-3.5" />,
 }
 
 const WIDGET_COLORS: Record<string, string> = {

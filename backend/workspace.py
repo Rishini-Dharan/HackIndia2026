@@ -10,7 +10,7 @@ import asyncio
 import copy
 import re
 from concurrent.futures import Future
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from pydantic import ValidationError
 
@@ -189,6 +189,22 @@ def remember(fn, *args, **kwargs) -> Future:
     return future
 
 
+def remember_history(**memory):
+    """Chat and widget history. Dropped when the store can't keep up, so it never delays cases."""
+    pending = S().pending_history
+    future = qdrant_memory.submit_low_priority(qdrant_memory.add_memory, **memory)
+    if future is not None:
+        pending.add(future)
+        future.add_done_callback(pending.discard)
+
+
+async def discard_pending_history():
+    """Before a delete: cancel queued history and wait only for writes already running."""
+    for future in list(S().pending_history):
+        if not future.cancel():
+            await finish(future)
+
+
 async def finish(future: Future):
     """Wait for a write. Cancelling the wait does not cancel the write."""
     return await asyncio.shield(asyncio.wrap_future(future))
@@ -197,6 +213,14 @@ async def finish(future: Future):
 async def finish_pending_saves():
     for future in list(S().pending_saves):
         await finish(future)
+
+
+def _next_save_time() -> datetime:
+    """Now, but always later than this visitor's previous save. The clock can return the same
+    value twice, and "latest case" must not depend on a tie."""
+    visitor = S()
+    visitor.last_save_time = max(datetime.now(timezone.utc), visitor.last_save_time + timedelta(microseconds=1))
+    return visitor.last_save_time
 
 
 def start_saving_case(status: str, *, strategy: str = "pending", notes: str = "", resolved: bool = False) -> Future:
@@ -213,7 +237,7 @@ def start_saving_case(status: str, *, strategy: str = "pending", notes: str = ""
         workspace={**workspace, "attackerIp": visitor.attacker_ip, "victimIp": visitor.victim_ip,
                    "originalHypothesis": visitor.hypothesis},
         # Taken here, not when the write lands, so "latest" follows the order of events.
-        timestamp=datetime.now(timezone.utc).isoformat(),
+        timestamp=_next_save_time().isoformat(),
     )
 
 
@@ -256,7 +280,6 @@ async def restore_latest_investigation(manager, websocket) -> bool:
     edges = [edge for w in workspace["layout"] for edge in w["props"].get("edges") or []]
     visitor.attacker_ip = workspace.pop("attackerIp", None) or (edges[0]["source"] if edges else visitor.attacker_ip)
     visitor.victim_ip = workspace.pop("victimIp", None) or (edges[0]["target"] if edges else visitor.victim_ip)
-    visitor.proactive_triggered = visitor.case_status == "active"
     saved_at = case.timestamp[:19].replace("T", " ") or "earlier"
     await manager.send_personal(websocket, agent_message(
         f"Restored **{case.case_id}** from Qdrant memory (saved {saved_at} UTC, status **{case.status}**).\n\n"

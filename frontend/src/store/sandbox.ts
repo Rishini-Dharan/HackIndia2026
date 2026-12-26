@@ -5,26 +5,9 @@
  */
 
 import type { InvestigationWorkspace, TelemetryEvent, WidgetDescriptor } from './types'
+import { classifyVerdict } from './verdict'
 
 export const FALSE_POSITIVE_REPLY = "🕵️ **Case closed as a false positive.** This is your verdict; nothing was verified independently."
-
-// Same rules as backend/commands.py: the whole request must state or order the verdict.
-// A sentence that only mentions the words must never close a case.
-const LEAD_IN = String.raw`^\s*(?:(?:please|ok|okay|yes|yeah|no|confirmed|actually|hey)\b[\s,.:!]*)*`
-const POLITE = String.raw`(?:(?:can|could|would|will) you\s+(?:please\s+)?)?`
-const NOUN = String.raw`(?:case|alert|detection|activity|traffic|incident|threat|event|one|source|login|session)`
-const SUBJECT = String.raw`(?:(?:this|that|it|the|these|those)(?:\s+${NOUN})?|(?:case\s+)?INV-[\d-]+|\d{1,3}(?:\.\d{1,3}){3})`
-const IS = String.raw`(?:['’]s|\s+is|\s+was|\s+were|\s+are)`
-const VERDICT = String.raw`(?:\s+(?:a|an|just|clearly|definitely|actually|only))*\s+(?:false[ -](?:positive|alarm)s?|legitimate)\b`
-const REASON = String.raw`(?!.*\b(?:if|whether|unless|until|right|or|maybe|rates?|ratio|isn['’]?t it)\b)[^?]*`
-const FALSE_POSITIVE = new RegExp(
-  `${LEAD_IN}(?:${SUBJECT}${IS}${VERDICT}${REASON}`
-  + String.raw`|${POLITE}(?:mark|close|dismiss|resolve|classify|treat|flag)(?:\s+${SUBJECT})?(?:\s+as)?${VERDICT}${REASON}\??`
-  + String.raw`|(?:a\s+)?false[ -](?:positive|alarm)[\s.!]*)\s*$`, 'i')
-
-export function isFalsePositiveVerdict(text: string): boolean {
-  return FALSE_POSITIVE.test(text)
-}
 
 export function withWidget(layout: WidgetDescriptor[], widget: WidgetDescriptor): WidgetDescriptor[] {
   return [...layout.filter(w => w.id !== widget.id), widget]
@@ -386,9 +369,28 @@ export function sandboxReply(content: string, view: SandboxView): SandboxReply {
   const greetings = ["hi", "hello", "hey", "greetings", "yo", "sup", "howdy", "hola"]
   const thanks = ["thanks", "thank you", "thx", "appreciate", "nice", "cool", "great", "awesome", "good job", "well done"]
 
-  if (isFalsePositiveVerdict(text)) {
+  const isOpen = view.activeWorkspace !== null && (view.activeWorkspace.status ?? 'active') === 'active'
+  const verdict = view.activeWorkspace
+    ? classifyVerdict(content, view.activeWorkspace.id, caseSource(view.activeWorkspace))
+    : classifyVerdict(content)
+
+  if (verdict === 'ask' && isOpen && view.activeWorkspace) {
+    reply = `I haven't changed anything yet. Do you want to close **${view.activeWorkspace.id}** as a false positive?`
+    widget = {
+      id: `verdict-${Date.now()}`,
+      component: 'VerdictPrompt',
+      props: {
+        title: 'Close this case?', description: 'Simulated case', caseId: view.activeWorkspace.id,
+        source: caseSource(view.activeWorkspace), statement: content.slice(0, 200),
+      },
+      mountedAt: Date.now(),
+    }
+  }
+  else if (verdict === 'close') {
     const active = view.activeWorkspace
-    if (active) {
+    if (active?.status === 'false_positive') {
+      reply = `Case **${active.id}** is already closed as a false positive.`
+    } else if (active) {
       workspace = sandboxFalsePositive(active)
       reply = FALSE_POSITIVE_REPLY
     } else {

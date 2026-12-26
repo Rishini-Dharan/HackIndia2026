@@ -27,6 +27,7 @@ from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconne
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from fastapi.middleware.cors import CORSMiddleware
 
+from log_privacy import hide_query_strings
 from models import request_id_of
 from ws_handler import ConnectionManager, handle_ws_message, session_state
 import anomaly_simulator as sim
@@ -36,6 +37,7 @@ import llm_orchestrator
 
 
 manager = ConnectionManager()
+hide_query_strings()  # uvicorn has set up its loggers by the time it imports this module
 
 # Shared secrets. Unset means open access, which is fine on localhost; any public
 # deployment must set QG_INGEST_TOKEN (render.yaml generates one).

@@ -20,6 +20,8 @@ import httpx
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, VectorParams, PointStruct
 
+from settings import settings
+
 # Qdrant Config
 QDRANT_URL = os.getenv("QDRANT_URL", "")
 QDRANT_API_KEY = os.getenv("QDRANT_API_KEY", "")
@@ -92,6 +94,8 @@ try:
     for field_name in ("client_id", "category"):
         qdrant_client.create_payload_index(COLLECTION_NAME, field_name=field_name,
                                            field_schema=PayloadSchemaType.KEYWORD)
+    qdrant_client.create_payload_index(COLLECTION_NAME, field_name="timestamp",  # newest case first
+                                       field_schema=PayloadSchemaType.DATETIME)
 except Exception as e:
     print(f"[QDRANT] Warning initializing collection: {e}")
 
@@ -108,6 +112,23 @@ def submit(fn, *args, **kwargs) -> Future:
     context variable, so the context is copied into the worker."""
     context = contextvars.copy_context()
     return _WORKERS.submit(context.run, lambda: fn(*args, **kwargs))
+
+
+# Chat history and traces have their own small pool and a bounded queue: when the store is
+# slow they are dropped instead of holding up saves and reads for every visitor.
+_LOW_PRIORITY_WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="qg-history")
+_low_priority_slots = threading.BoundedSemaphore(settings.max_queued_history)
+
+
+def submit_low_priority(fn, *args, **kwargs) -> Future | None:
+    """Like submit(), but returns None and does nothing when the queue is full."""
+    if not _low_priority_slots.acquire(blocking=False):
+        print("[QDRANT] History queue is full; dropped a write.")
+        return None
+    context = contextvars.copy_context()
+    future = _LOW_PRIORITY_WORKERS.submit(context.run, lambda: fn(*args, **kwargs))
+    future.add_done_callback(lambda _: _low_priority_slots.release())
+    return future
 
 
 async def run_async(fn, *args, **kwargs):
@@ -139,14 +160,15 @@ def _get_hashing_embedding(text: str, dimensions: int = 384) -> list[float]:
 
 def get_gemini_embedding(text: str, api_key: str) -> list[float]:
     """Generates embedding using Google Generative Language API (gemini-embedding-2)."""
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent?key={api_key}"
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent"
     payload = {
         "model": "models/gemini-embedding-2",
         "content": {
             "parts": [{"text": text}]
         }
     }
-    resp = httpx.post(url, json=payload, timeout=8)
+    # The key goes in a header: a URL ends up in error messages and logs.
+    resp = httpx.post(url, json=payload, headers={"x-goog-api-key": api_key}, timeout=8)
     resp.raise_for_status()
     # Path: embedding.values
     return resp.json()["embedding"]["values"]
@@ -158,7 +180,7 @@ def get_embedding(text: str) -> list[float]:
         try:
             return get_gemini_embedding(text, GEMINI_API_KEY)
         except Exception as e:
-            print(f"[QDRANT] Gemini embedding failed: {e}. Falling back...")
+            print(f"[QDRANT] Gemini embedding failed: {type(e).__name__}. Falling back...")
             
     if OPENAI_API_KEY:
         try:
@@ -174,7 +196,7 @@ def get_embedding(text: str) -> list[float]:
             if resp.status_code == 200:
                 return resp.json()["data"][0]["embedding"]
         except Exception as e:
-            print(f"[QDRANT] OpenAI embedding failed: {e}. Falling back...")
+            print(f"[QDRANT] OpenAI embedding failed: {type(e).__name__}. Falling back...")
             
     # Hashing fallback. Adjust dimension based on current collection expectation if running locally
     return _get_hashing_embedding(text, dimensions=EMBEDDING_DIM)
@@ -301,28 +323,20 @@ def get_active_investigations() -> list[dict]:
     return search_memory("active cases", limit=10, category="investigations")
 
 
-
-
 def get_latest_investigation() -> dict | None:
     """Most recently saved investigation, by timestamp (not by vector similarity)."""
-    from qdrant_client.models import Filter, FieldCondition, MatchValue
-    points, offset = [], None
+    from qdrant_client.models import Direction, OrderBy
     try:
-        while True:
-            with _LOCK:
-                page, offset = qdrant_client.scroll(
-                    collection_name=COLLECTION_NAME,
-                    scroll_filter=_scope("investigations"),
-                    limit=1000,
-                    offset=offset,
-                    with_payload=True,
-                    with_vectors=False,
-                )
-            points.extend(page)
-            if offset is None:
-                break
+        with _LOCK:
+            newest, _ = qdrant_client.scroll(
+                collection_name=COLLECTION_NAME,
+                scroll_filter=_scope("investigations"),
+                order_by=OrderBy(key="timestamp", direction=Direction.DESC),
+                limit=1,
+                with_payload=True,
+                with_vectors=False,
+            )
     except Exception as e:
-        print(f"[QDRANT] Error listing investigations: {e}")
+        print(f"[QDRANT] Error reading the latest investigation: {e}")
         return None
-    cases = [p.payload for p in points]
-    return max(cases, key=lambda c: c.get("timestamp", "")) if cases else None
+    return newest[0].payload if newest else None

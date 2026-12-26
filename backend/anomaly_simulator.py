@@ -205,13 +205,11 @@ def set_attack_mode(active: bool):
     visitor.is_attack_active = active
     visitor.attack_family = None  # a new simulated attack picks a new family
     if active:
-        # A source the operator already contained or dismissed stays that way, so the
-        # next simulated attack comes from a different address.
+        # A source that is contained, dismissed or already has the open case would raise no
+        # new alert, so the next simulated attack comes from a different address.
         expire_containment()
-        visitor.sim_attacker = next((ip for ip in SIM_ATTACKERS if ip not in visitor.blocked_ips and ip not in visitor.dismissed),
-                              SIM_ATTACKERS[0])
-    else:
-        visitor.proactive_triggered = False
+        busy = visitor.blocked_ips | set(visitor.dismissed) | ({visitor.attacker_ip} if visitor.case_status == "active" else set())
+        visitor.sim_attacker = next((ip for ip in SIM_ATTACKERS if ip not in busy), SIM_ATTACKERS[0])
     print(f"[SIMULATOR] Attack mode updated: {active}")
 
 
@@ -229,7 +227,6 @@ def block_ips(ips: list[str], strategy: str = "block", hours: float = 24, scope:
         visitor.containment[ip] = ContainmentRule(strategy=strategy, scope=scope, hours=hours, expires=now + hours * 3600)
         visitor.pending_cases.pop(ip, None)
     visitor.mitigation_time = now
-    visitor.proactive_triggered = False  # a new incident after containment opens a new workspace
     print(f"[SIMULATOR] {strategy} {ips} (total contained: {len(visitor.blocked_ips)})")
 
 
@@ -250,7 +247,6 @@ def unblock_all():
     visitor.blocked_ips.clear()
     visitor.containment.clear()
     visitor.mitigation_time = None
-    visitor.proactive_triggered = False
 
 
 def expire_containment():
@@ -420,7 +416,6 @@ async def open_case(manager, event: dict):
     """Open an investigation for this detection and show it to the visitor."""
     visitor = S()
     reset_current_workspace(event)
-    visitor.proactive_triggered = True
     visitor.pending_cases.pop(event["src_ip"], None)
     case_id = visitor.case_id
     saving = start_saving_case("active", notes="Opened automatically on a critical detection.")
@@ -476,7 +471,7 @@ async def process_event(manager, raw_event: dict) -> dict:
     if detections < ALERT_MIN_DETECTIONS or src in visitor.blocked_ips or src in visitor.dismissed:
         return event
 
-    if not visitor.proactive_triggered:
+    if visitor.case_status != "active":
         await open_case(manager, event)
     elif src != visitor.attacker_ip and src not in visitor.pending_cases and len(visitor.pending_cases) < MAX_PENDING_CASES:
         # Another case is on screen: say so now, open this one when that case closes.

@@ -1,0 +1,27 @@
+{
+  "caseId": "INV-1226-084043",
+  "source": "8.8.4.4",
+  "close": [
+    "this is a false positive", "This is a false positive.", "it's a false alarm", "it’s a false positive", "false positive",
+    "that was legitimate", "this alert is legit", "please mark this case as a false positive", "mark as false positive",
+    "can you close this as a false alarm?", "Could you please mark it as a false positive?", "dismiss this false alarm",
+    "the alert is a false positive", "yes, this is a false positive", "this traffic is legitimate",
+    "this is a false positive backup admin session", "INV-1226-084043 is a false positive", "8.8.4.4 is legitimate"
+  ],
+  "ask": [
+    "it was a false positive last time", "this is a false positive but keep the case open",
+    "that was a false positive yesterday, now it is real", "this was a false positive according to the old rule, investigate again",
+    "false positive, close it", "close the case, it's a false positive", "this looks like a false positive",
+    "I think this is a false positive", "it's just a backup, mark it as a false positive",
+    "this is a false positive or a real attack", "mark this as a false positive if the scan is clean",
+    "that's a false positive, the backup admin ran it", "this looks legitimate to me",
+    "INV-1226-999999 is a false positive", "1.1.1.1 is legitimate"
+  ],
+  "planner": [
+    "show me the false positive rate", "explain what a false positive means", "what is a false positive", "how do I close a false positive",
+    "if this is a false positive, tell me how to check", "please check whether it is a false positive", "is this a false positive?",
+    "this is a false positive, right?", "is it legitimate", "the false positive rate is high", "this isn't a false positive",
+    "this is not a false positive", "I doubt this is a false positive", "don't close this as a false positive",
+    "legitimate traffic uses port 443", "admin", "how many false positives today", "show live traffic"
+  ]
+}

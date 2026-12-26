@@ -8,14 +8,15 @@ import anomaly_simulator
 import llm_orchestrator
 import qdrant_memory
 import session
-from commands import handle_workspace_command
+from commands import close_as_false_positive, handle_workspace_command
 from connections import ConnectionManager, agent_message
 from containment import clock, contain
 from llm_orchestrator import plan_investigation
-from models import ChatReply, WidgetReply, parse_ips, parse_reply, request_id_of
+from models import ChatReply, WidgetReply, parse_ips, parse_replies, request_id_of
 from session import S
 from settings import settings
-from workspace import finish, finish_pending_saves, has_case, remember, reset_current_workspace
+from workspace import (discard_pending_history, finish, finish_pending_saves, has_case, remember, remember_history,
+                       reset_current_workspace)
 
 __all__ = ["ConnectionManager", "handle_ws_message", "reset_current_workspace", "session_state"]
 
@@ -42,7 +43,6 @@ async def _dismiss_case(manager, websocket):
         return
     case_id, source = visitor.case_id, visitor.attacker_ip
     visitor.dismissed[source] = time.time()
-    visitor.proactive_triggered = False
     reset_current_workspace()
     await manager.broadcast({"type": "workspace_unmount"})
     await manager.send_personal(websocket, agent_message(
@@ -60,7 +60,9 @@ async def _clear_memory(manager, websocket, request_id: str | None):
         store.clear()
     reset_current_workspace()
     await manager.broadcast({"type": "session_cleared"})
-    await finish_pending_saves()  # a save still in flight would bring a deleted case back
+    # A write still in flight would bring deleted data back.
+    await discard_pending_history()
+    await finish_pending_saves()
     if await qdrant_memory.run_async(qdrant_memory.clear_memories):
         await manager.send_personal(websocket, agent_message("🧹 Saved cases, containment rules and the workspace were deleted."))
     else:
@@ -89,8 +91,10 @@ async def _handle_action(manager, websocket, session_id: str, payload: dict, req
     elif action == "simulate_attack":
         anomaly_simulator.set_attack_mode(True)
         await manager.send_personal(websocket, agent_message(
-            f"⚡ **Attack simulation started** from `{visitor.sim_attacker}`. A case opens after "
-            f"{anomaly_simulator.ALERT_MIN_DETECTIONS} detections."))
+            f"⚡ **Attack simulation started** from `{visitor.sim_attacker}`. "
+            + (f"Case **{visitor.case_id}** is still open, so this attacker's case waits until you close it."
+               if visitor.case_status == "active" else
+               f"A case opens after {anomaly_simulator.ALERT_MIN_DETECTIONS} detections.")))
 
     elif action == "stop_simulation":
         anomaly_simulator.set_attack_mode(False)
@@ -117,6 +121,12 @@ async def _handle_action(manager, websocket, session_id: str, payload: dict, req
         layout[:] = [w for w in layout if w["id"] != widget_id]
         await manager.send_personal(websocket, {"type": "widget", "action": "unmount", "id": widget_id})
 
+    elif action == "close_false_positive":  # the button from ask_before_closing
+        if visitor.case_status != "active" or payload.get("caseId") != visitor.case_id:
+            await manager.send_error(websocket, "That case is no longer open, so nothing was changed.", request_id)
+        else:
+            await close_as_false_positive(manager, websocket, str(payload.get("statement") or "Closed with the button"))
+
     elif action == "dismiss_case":
         await _dismiss_case(manager, websocket)
 
@@ -141,10 +151,10 @@ async def _handle_action(manager, websocket, session_id: str, payload: dict, req
 
 
 async def _answer_with_planner(manager, websocket, session_id: str, user_text: str):
-    remember(qdrant_memory.add_memory, text=f"User asked: {user_text}", category="chat_history",
-             metadata={"session_id": session_id, "speaker": "user"})
+    remember_history(text=f"User asked: {user_text}", category="chat_history",
+                     metadata={"session_id": session_id, "speaker": "user"})
 
-    replies = [parse_reply(reply) for reply in await plan_investigation(user_text)]
+    replies = parse_replies(await plan_investigation(user_text))
     for reply in replies:
         await manager.send_personal(websocket, reply.model_dump())
     await manager.send_personal(websocket, {"type": "agent_mode", **(S().agent_mode or llm_orchestrator.LAST_MODE)})
@@ -157,7 +167,7 @@ async def _answer_with_planner(manager, websocket, session_id: str, user_text: s
             category, extra = "widget_actions", {"component": reply.component}
         else:
             text, category, extra = f"Agent showed the example workspace: {reply.workspace.title}", "widget_actions", {}
-        remember(qdrant_memory.add_memory, text=text, category=category, metadata={"session_id": session_id, **extra})
+        remember_history(text=text, category=category, metadata={"session_id": session_id, **extra})
 
 
 async def handle_ws_message(manager: ConnectionManager, websocket: WebSocket, session_id: str, data):

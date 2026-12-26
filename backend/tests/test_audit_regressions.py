@@ -361,7 +361,8 @@ def test_slow_embeddings_do_not_block_the_event_loop(monkeypatch):
                 last = now
         task = asyncio.create_task(heartbeat())
         await ws_handler.handle_ws_message(v.manager, v.socket, "c", {"type": "chat", "content": "zzz"})
-        await workspace.finish_pending_saves()
+        for write in list(v.session.pending_history):
+            await workspace.finish(write)
         task.cancel()
     v._run(go)
     assert max(gaps) < 0.3

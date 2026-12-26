@@ -16,6 +16,7 @@ from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from ml_detector import MLAnomalyDetector
 from models import ContainmentRule
@@ -37,7 +38,6 @@ class Session:
     case_id: str = ""
     # simulation and containment (anomaly_simulator)
     is_attack_active: bool = False
-    proactive_triggered: bool = False
     blocked_ips: set = field(default_factory=set)
     mitigation_time: float | None = None
     recent_events: deque = field(default_factory=lambda: deque(maxlen=1000))
@@ -51,6 +51,7 @@ class Session:
     expired_rules: list[str] = field(default_factory=list)  # expired, visitor not told yet
     # investigation bookkeeping
     last_case_id: str = ""
+    last_save_time: datetime = datetime.min.replace(tzinfo=timezone.utc)
     hypothesis: str = ""  # as first detected, kept for reports
     case_status: str = ""  # "", active, neutralized or false_positive
     actions_taken: list = field(default_factory=list)
@@ -58,6 +59,7 @@ class Session:
     dismissed: dict = field(default_factory=dict)  # src ip -> time the operator dismissed it
     acknowledged: set = field(default_factory=set)  # incident ids
     pending_saves: set = field(default_factory=set)  # memory writes still running
+    pending_history: set = field(default_factory=set)  # low-priority writes still queued or running
     events_seen: int = 0
     detections_seen: int = 0
     # connection and limits

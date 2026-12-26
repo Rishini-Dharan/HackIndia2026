@@ -144,5 +144,15 @@ PlannerReply = Annotated[Union[ChatReply, WidgetReply, WorkspaceReply], Field(di
 _planner_reply = TypeAdapter(PlannerReply)
 
 
-def parse_reply(message: dict) -> ChatReply | WidgetReply | WorkspaceReply:
-    return _planner_reply.validate_python(message)
+def parse_replies(messages: list) -> list[ChatReply | WidgetReply | WorkspaceReply]:
+    """The valid replies. A malformed one is dropped, and the visitor is told."""
+    replies, malformed = [], 0
+    for message in messages:
+        try:
+            replies.append(_planner_reply.validate_python(message))
+        except ValidationError as e:
+            malformed += 1
+            print(f"[PLANNER] Dropped a malformed reply: {[error['loc'] for error in e.errors()]}")
+    if malformed:
+        replies.append(ChatReply(type="chat", content="⚠️ Part of this answer was malformed, so I left it out."))
+    return replies

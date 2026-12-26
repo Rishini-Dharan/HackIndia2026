@@ -528,6 +528,16 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
           set({ messages: [...get().messages, unblockMsg] })
         }, 600)
       }
+      else if (action === 'close_false_positive') {
+        const active = get().activeWorkspace
+        if (!active || active.id !== payload.caseId) return
+        const revised = sandboxFalsePositive(active)
+        set({
+          activeWorkspace: revised,
+          mountedWidgets: revised.layout,
+          messages: [...get().messages, { id: generateId(), type: 'chat', role: 'agent', content: FALSE_POSITIVE_REPLY, timestamp: Date.now() }],
+        })
+      }
       else if (action === 'incident_isolated') {
         get().sendAction({ action: 'isolate_ip', ips: [String(payload.incidentId).replace(/^INC-/, '')], strategy: 'block' })
       }

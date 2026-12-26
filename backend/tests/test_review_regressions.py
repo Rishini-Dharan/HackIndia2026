@@ -2,7 +2,10 @@
 
 import asyncio
 import json
+import logging
+import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -17,9 +20,10 @@ import session
 import settings as settings_module
 import workspace
 import ws_handler
-from commands import is_false_positive_verdict, is_resume_command
+from commands import is_resume_command
 from models import SavedCase
 from test_audit_regressions import Visitor, cases, errors
+from verdicts import classify_verdict
 
 
 def texts(messages):
@@ -121,27 +125,13 @@ def test_continue_never_replaces_an_open_case():
 
 # ── What counts as a command ─────────────────────────────────────
 
-@pytest.mark.parametrize("text", [
-    "show me the false positive rate", "explain what a false positive means", "what is a false positive",
-    "if this is a false positive, tell me how to check", "please check whether it is a false positive",
-    "this is a false positive, right?", "is it legitimate", "this is a false positive or a real attack",
-    "the false positive rate is high", "mark this as a false positive if the scan is clean", "how do I close a false positive",
-    "I think this is a false positive", "this isn't a false positive", "don't close this as a false positive",
-    "legitimate traffic uses port 443", "this is a false positive rate problem",
-])
-def test_not_a_verdict(text):
-    assert not is_false_positive_verdict(text)
+PHRASES = json.loads((Path(__file__).parent / "verdict_phrases.json").read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("text", [
-    "this is a false positive", "This is a false positive.", "it's a false alarm", "it’s a false positive", "false positive",
-    "that was legitimate", "that's a false positive, the backup admin ran it", "please mark this case as a false positive",
-    "can you close this as a false alarm?", "Could you please mark it as a false positive?", "mark as false positive",
-    "dismiss this false alarm", "the alert is a false positive", "yes, this is a false positive",
-    "this is a false positive backup admin session", "INV-1226-084043 is a false positive", "8.8.4.4 is legitimate",
-])
-def test_a_verdict(text):
-    assert is_false_positive_verdict(text)
+@pytest.mark.parametrize("expected,text", [(kind, text) for kind in ("close", "ask", "planner") for text in PHRASES[kind]])
+def test_verdict_phrases(expected, text):
+    verdict = classify_verdict(text, PHRASES["caseId"], PHRASES["source"])
+    assert (verdict or "planner") == expected
 
 
 @pytest.mark.parametrize("text", ["will the attack continue?", "should we continue blocking this ip?", "how do I restore the server",
@@ -276,7 +266,7 @@ def test_trace_has_tokens_but_no_visitor_text(monkeypatch, provider, capsys):
     sent = []
     monkeypatch.setattr(llm_trace, "settings", llm_trace.settings.model_copy(update={
         "langfuse_public_key": "pk", "langfuse_secret_key": settings_module.SecretStr("sk")}))
-    monkeypatch.setattr(llm_trace, "qdrant_memory", SimpleNamespace(submit=lambda fn, body: sent.append(body)))
+    monkeypatch.setattr(llm_trace, "qdrant_memory", SimpleNamespace(submit_low_priority=lambda fn, body: sent.append(body)))
     provider.reply = {"choices": [{"message": {"content": "secret answer"}}], "usage": {"prompt_tokens": 900, "completion_tokens": 40}}
     ask("secret question")
     span = sent[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
@@ -302,3 +292,122 @@ def test_cases_saved_by_older_versions_still_open():
     case = SavedCase.model_validate({"case_id": "INV-1", "strategy": "pending", "workspace": {
         "id": "INV-1", "title": "Old", "layout": [{"component": "ThreatTopology", "id": "t", "props": {"edges": []}, "x": 1}]}})
     assert case.status == "active" and case.workspace.layout[0].id == "t"
+
+
+# ── Second review ────────────────────────────────────────────────
+
+def test_unclear_verdict_needs_the_button():
+    v = Visitor()
+    case_id = cases(v.smb("8.8.4.4"))[0]["id"]
+    out = v.chat("that was a false positive yesterday, now it is real")
+    prompt = next(m for m in out if m["type"] == "widget")
+    assert v.session.case_status == "active" and prompt["component"] == "VerdictPrompt"
+    assert errors(v.act("close_false_positive", caseId="INV-0"))
+    assert v.session.case_status == "active"
+    v.act("close_false_positive", caseId=prompt["props"]["caseId"], statement=prompt["props"]["statement"])
+    assert v.session.case_status == "false_positive" and v.session.case_id == case_id
+    assert errors(v.act("close_false_positive", caseId=case_id)), "a second click changes nothing"
+
+
+def test_verdict_about_another_source_does_not_close_this_case():
+    v = Visitor()
+    v.smb("8.8.4.4")
+    v.chat("1.1.1.1 is legitimate")
+    assert v.session.case_status == "active"
+
+
+def test_repeated_verdict_is_recorded_once():
+    v = Visitor()
+    v.smb("8.8.4.4")
+    v.chat("false positive")
+    recorded = list(v.session.actions_taken)
+    assert "already closed" in texts(v.chat("false positive"))[0] and v.session.actions_taken == recorded
+
+
+def test_stopping_the_simulation_keeps_the_open_case():
+    v = Visitor()
+    v.act("simulate_attack")
+    case_id = cases(v.ticks(60))[0]["id"]
+    first_attacker = v.session.attacker_ip
+    v.act("stop_simulation")
+    assert not cases(v.smb(first_attacker)), "same attacker must not open a duplicate"
+    out = v.smb("1.1.1.1")
+    assert not cases(out) and v.session.case_id == case_id and "1.1.1.1" in v.session.pending_cases
+    v.act("simulate_attack")
+    assert v.session.sim_attacker != first_attacker, "a second simulation must raise a new alert"
+
+
+def test_keys_and_visitor_text_stay_out_of_the_log(monkeypatch, capsys):
+    import httpx
+    requests = []
+
+    def refuse(url, **kwargs):
+        requests.append((url, kwargs))
+        return httpx.Response(429, request=httpx.Request("POST", url), json={})
+    monkeypatch.setattr(qdrant_memory, "GEMINI_API_KEY", "gemini-secret")
+    monkeypatch.setattr(qdrant_memory.httpx, "post", refuse)
+    qdrant_memory.get_embedding("x")
+    assert requests[0][1]["headers"] == {"x-goog-api-key": "gemini-secret"} and "gemini-secret" not in requests[0][0]
+
+    async def rejected(text, model=None):
+        body = {"error": {"code": "tool_use_failed", "failed_generation": "what the visitor typed"}}
+        raise httpx.HTTPStatusError("400", request=httpx.Request("POST", "https://x"), response=httpx.Response(400, json=body))
+    monkeypatch.setattr(llm, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(llm, "GROQ_API_KEY", "k")
+    monkeypatch.setattr(llm, "_groq_route", rejected)
+    asyncio.run(llm.plan_investigation("hello"))
+    log = capsys.readouterr().out
+    assert "tool_use_failed" in log and "visitor typed" not in log and "gemini-secret" not in log
+
+
+@pytest.mark.parametrize("logger,template,args", [
+    ("uvicorn.error", '%s - "WebSocket %s" [accepted]', ("1.2.3.4:5", "/ws/chat?client=abc-secret&token=t-secret")),
+    ("uvicorn.access", '%s - "%s %s HTTP/%s" %d', ("1.2.3.4:5", "GET", "/ws/chat?client=abc-secret", "1.1", 200)),
+])
+def test_server_log_hides_query_strings(logger, template, args):
+    record = logging.LogRecord(logger, logging.INFO, "", 0, template, args, None)
+    assert logging.getLogger(logger).filter(record)
+    assert "secret" not in record.getMessage() and "/ws/chat?[hidden]" in record.getMessage()
+
+
+def test_history_writes_never_hold_up_cases(monkeypatch, slow_memory):
+    v = Visitor()
+
+    async def go():
+        for _ in range(30):
+            workspace.remember_history(text="x", category="chat_history")
+        started = time.perf_counter()
+        await qdrant_memory.run_async(lambda: None)
+        waited = time.perf_counter() - started
+        await workspace.discard_pending_history()
+        assert waited < 0.2 and not v.session.pending_history
+    v._run(go)
+
+    monkeypatch.setattr(qdrant_memory, "_low_priority_slots", threading.BoundedSemaphore(1))
+    held = qdrant_memory.submit_low_priority(time.sleep, 0.2)
+    assert qdrant_memory.submit_low_priority(time.sleep, 0) is None
+    held.result()
+
+
+def test_one_malformed_reply_does_not_cost_the_others(monkeypatch):
+    async def mixed(text):
+        return [{"type": "chat", "role": "agent", "content": "good"}, {"type": "chat", "role": "agent", "content": None}]
+    monkeypatch.setattr(llm, "_mock_route", mixed)
+    assert texts(Visitor().chat("zzz")) == ["good", "⚠️ Part of this answer was malformed, so I left it out."]
+
+
+def test_a_call_needs_room_for_a_full_answer():
+    assert llm.MIN_TOKENS_FOR_CALL >= settings_module.settings.llm_max_output_tokens + 900
+
+
+def test_latest_case_is_right_when_the_clock_stands_still(monkeypatch):
+    class StoppedClock(workspace.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 26, tzinfo=tz)
+    monkeypatch.setattr(workspace, "datetime", StoppedClock)
+    v = Visitor()
+    with session.use_session(v.session):
+        for status in ("active", "neutralized", "active", "resolved_false_positive"):
+            workspace.start_saving_case(status).result()
+            assert qdrant_memory.get_latest_investigation()["status"] == status

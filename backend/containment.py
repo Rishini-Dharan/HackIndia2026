@@ -72,8 +72,6 @@ async def contain(manager, websocket, session_id: str, payload: dict, request_id
         visitor.last_evidence = visitor.current_workspace["evidence"]
         saving = start_saving_case("neutralized", strategy=request.strategy, resolved=True,
                                    notes=f"{addresses} {result}. {request.notes}".strip())
-    elif case_open:
-        visitor.proactive_triggered = True  # block_ips re-armed alerts, but this case is still open
     remember(qdrant_memory.add_memory,
              text=f"Operator applied '{request.strategy}' to {addresses} for {request.duration}h. Notes: {request.notes}",
              category="mitigation_actions",
