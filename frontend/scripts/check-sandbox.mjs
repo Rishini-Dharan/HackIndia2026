@@ -1,0 +1,64 @@
+/**
+ * Runs the real store in sandbox mode with a stand-in WebSocket and manual timers.
+ * Checks that the guided walkthrough works from start to finish, and that nothing
+ * simulated appears after the live backend takes over.
+ */
+import assert from 'node:assert/strict'
+import { createServer } from 'vite'
+
+const sockets = []
+class FakeSocket {
+  static OPEN = 1
+  constructor() { sockets.push(this) }
+  send() {}
+  close() { this.onclose?.() }
+}
+globalThis.WebSocket = FakeSocket
+globalThis.localStorage = { getItem: () => null, setItem: () => {} }
+
+const vite = await createServer({ server: { middlewareMode: true, ws: false }, appType: 'custom', logLevel: 'error' })
+const { useWebSocketStore: store } = await vite.ssrLoadModule('/src/store/useWebSocketStore.ts')
+await vite.close()
+
+console.log = () => {}
+const timers = new Map()
+let nextId = 1
+globalThis.setTimeout = (run, ms) => (timers.set(nextId, { run, ms }), nextId++)
+globalThis.clearTimeout = id => timers.delete(id)
+globalThis.setInterval = () => 0
+globalThis.clearInterval = () => {}
+/** Runs every waiting timer of this length and returns how many there were. */
+const fire = ms => {
+  const due = [...timers].filter(([, timer]) => timer.ms === ms)
+  due.forEach(([id, timer]) => { timers.delete(id); timer.run() })
+  return due.length
+}
+const state = () => store.getState()
+
+state().connect()
+sockets.at(-1).onclose()
+assert.ok(state().isMockMode, 'a failed connection starts the sandbox')
+
+for (const stage of ['attack', 'triage', 'comparison', 'block', 'false_positive', 'report']) {
+  state().triggerDemoStage(stage)
+  fire(1500)
+  assert.ok(state().activeWorkspace, `the case is still open after "${stage}"`)
+  assert.doesNotMatch(state().messages.at(-1).content, /no open case/, `"${stage}" found the case`)
+  if (stage === 'triage') assert.ok(state().mountedWidgets.some(w => w.component === 'IncidentTriageBoard'))
+}
+
+state().triggerDemoStage('attack')
+state().triggerDemoStage('block')
+state().sendMessage('show live traffic')
+assert.equal(fire(10_000), 1, 'the sandbox keeps checking for the backend')
+sockets.at(-1).onopen()
+assert.equal(state().isMockMode, false)
+assert.equal(state().isTyping, false)
+const messages = state().messages.length
+fire(600)
+fire(1500)
+assert.equal(state().activeWorkspace, null, 'no simulated case after going live')
+assert.equal(state().messages.length, messages, 'no simulated replies after going live')
+
+process.stdout.write('Sandbox walkthrough and switch to live work\n')
+process.exit(0)

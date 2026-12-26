@@ -213,6 +213,7 @@ def test_live_case_id_replaces_template_id_everywhere():
 def test_topology_uses_only_real_detections():
     import planner_tools
     current_session().recent_events.clear()
+    current_session().recent_detections.clear()
     current_session().blocked_ips.clear()
     empty = sim.build_topology()
     assert not [n for n in empty["nodes"] if n["type"] == "attacker"]
@@ -239,6 +240,7 @@ def test_llm_proposed_topology_nodes_are_replaced(monkeypatch):
     import json as _json
     import llm_orchestrator as llm
     current_session().recent_events.clear()
+    current_session().recent_detections.clear()
 
     class FakeResp:
         headers = {}
@@ -265,12 +267,14 @@ def test_llm_proposed_topology_nodes_are_replaced(monkeypatch):
 def test_topology_clean_hosts_are_lan_addresses_only():
     import time as _t
     current_session().recent_events.clear()
+    current_session().recent_detections.clear()
     for src in ("192.168.1.5", "10.0.1.7", "172.16.5.9", "203.0.113.230", "8.8.8.8"):
         current_session().recent_events.append((_t.time(), {"src_ip": src, "dst_ip": "198.51.100.1", "is_threat": False,
                                               "bytes": 100, "attack_type": None, "score": 0.0}))
     clean = {n["id"] for n in sim.build_topology()["nodes"] if n["type"] == "clean"}
     assert clean == {"192.168.1.5", "10.0.1.7", "172.16.5.9"}
     current_session().recent_events.clear()
+    current_session().recent_detections.clear()
 
 
 def test_per_visitor_chat_limit():
@@ -314,18 +318,20 @@ def test_replayed_normal_traffic_never_opens_a_case():
 def test_lone_false_positive_is_not_an_attacker_on_the_map():
     import time as _t
     current_session().recent_events.clear()
+    current_session().recent_detections.clear()
     current_session().blocked_ips.clear()
     now = _t.time()
     lone = {"src_ip": "192.168.2.238", "dst_ip": "104.26.10.145", "is_threat": True,
             "bytes": 100, "attack_type": "DDoS", "score": 0.97}
-    current_session().recent_events.append((now, lone))
+    current_session().recent_detections.append((now, lone))
     assert not [n for n in sim.build_topology()["nodes"] if n["type"] == "attacker"]
     assert sim.active_attackers() == []
     for _ in range(sim.ALERT_MIN_DETECTIONS):
-        current_session().recent_events.append((now, {**lone, "src_ip": "45.33.12.99", "attack_type": "Exploit"}))
+        current_session().recent_detections.append((now, {**lone, "src_ip": "45.33.12.99", "attack_type": "Exploit"}))
     assert [n["id"] for n in sim.build_topology()["nodes"] if n["type"] == "attacker"] == ["45.33.12.99"]
     assert sim.active_attackers() == ["45.33.12.99"]
     current_session().recent_events.clear()
+    current_session().recent_detections.clear()
 
 
 def test_case_widgets_name_the_detected_attack():

@@ -2,9 +2,10 @@ name: Deploy to GitHub Pages
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
+  workflow_run:  # after CI, so a commit that fails it is never published
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
 
 # Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
 permissions:
@@ -18,10 +19,16 @@ concurrency:
 
 jobs:
   build-and-deploy:
+    # "push" matters: a pull request from a fork can also come from a branch named main.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout 🛎️
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}  # the commit CI tested
 
       - name: Set up Node.js ⚙️
         uses: actions/setup-node@v7
@@ -45,7 +52,7 @@ jobs:
           VITE_WS_URL: ${{ vars.VITE_WS_URL }}
 
       - name: Deploy 🚀
-        uses: JamesIves/github-pages-deploy-action@v4
+        uses: JamesIves/github-pages-deploy-action@fa24774553152dd7873cd16ebd8d959b010c5445  # v4.9.0
         with:
           folder: frontend/dist
           branch: gh-pages

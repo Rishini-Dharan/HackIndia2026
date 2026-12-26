@@ -29,9 +29,8 @@ export default function Sidebar({ theme, toggleTheme, open, onClose }: {
   const isMockMode = useWebSocketStore(s => s.isMockMode)
 
   const toggleSimulation = () => {
-    const next = !isSimulating
-    useWebSocketStore.setState({ isSimulating: next })
-    sendAction({ action: next ? 'simulate_attack' : 'stop_simulation' })
+    // The button changes once the backend (or the sandbox) confirms.
+    sendAction({ action: isSimulating ? 'stop_simulation' : 'simulate_attack' })
   }
 
   return (

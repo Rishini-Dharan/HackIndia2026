@@ -438,6 +438,8 @@ def _greets(text: str) -> bool:
 # The first match wins, so the order matters: "live attack map" is about traffic. Keywords
 # match inside words too, and are compared with the lower-cased message.
 INTENTS: list[tuple[Callable[[str], bool], Callable[[str], Awaitable[list[PlannerMessage]]]]] = [
+    # First, because these requests usually name the attack or the traffic too.
+    (_mentions("mitigate", "block", "isolate", "quarantine"), _mitigation),
     (_mentions("traffic", "monitor", "live", "stream", "packets", "bandwidth", "network"), _traffic),
     (_mentions("threat", "topology", "blast", "attack", "map", "graph", "radius", "analyze", "analyse"), _topology),
     (_mentions("dashboard", "overview", "status"), _overview),
@@ -447,7 +449,7 @@ INTENTS: list[tuple[Callable[[str], bool], Callable[[str], Awaitable[list[Planne
     (_mentions("resume", "cv", "profile", "creator"), _operator_profile),
     (_mentions("continue", "saved cases", "case", "investigation"), _saved_cases),
     (_mentions("privilege escalation", "cloud iam", "iam anomaly", "cloud attack"), _iam_example),
-    (_mentions("mitigate", "block", "isolate", "quarantine", "action", "respond"), _mitigation),
+    (_mentions("action", "respond"), _mitigation),
     (_mentions("help", "what can", "capabilities"), _help),
     (_mentions("joke", "jokes", "funny"), _joke),
     (_mentions("weather", "forecast", "temperature"), _weather),

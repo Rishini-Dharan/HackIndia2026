@@ -125,7 +125,7 @@ CI runs the backend tests and type checks, compiles and smoke-tests the Java par
 
 ## Deploying the backend
 
-Set `QG_INGEST_TOKEN` on any public deployment (`render.yaml` generates one) and give the same value to the ingester, which sends it as `X-Ingest-Token`. Docker Compose publishes the backend on `127.0.0.1` only, because its default token is public. `/ingest` checks each event on its own: a bad one is counted in `rejected` and the rest of the batch still goes through. `QG_WS_TOKEN` (frontend: `VITE_WS_TOKEN`) locks the WebSocket for private deployments. Don't set it for the public demo: a token in a static bundle is visible to anyone.
+Set `QG_INGEST_TOKEN` on any public deployment (`render.yaml` generates one) and give the same value to the ingester, which sends it as `X-Ingest-Token`. The server accepts 150 connections, at most 30 from one address (`QG_MAX_CONNECTIONS`, `QG_MAX_CONNECTIONS_PER_IP`); raise the second if many people share one network. Docker Compose publishes the backend on `127.0.0.1` only, because its default token is public. `/ingest` checks each event on its own: a bad one is counted in `rejected` and the rest of the batch still goes through. Batches over 1 MB are refused (`QG_MAX_INGEST_BYTES`). `QG_WS_TOKEN` (frontend: `VITE_WS_TOKEN`) locks the WebSocket for private deployments. Don't set it for the public demo: a token in a static bundle is visible to anyone.
 
 
 `render.yaml` deploys the backend as a Render web service. After it is up, set the repository variable `VITE_WS_URL=wss://<service>.onrender.com/ws/chat` and re-run the Pages workflow, and the live demo will use the real backend instead of the sandbox.

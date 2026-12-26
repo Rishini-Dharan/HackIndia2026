@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "node scripts/check-verdicts.mjs",
+    "test": "node scripts/check-verdicts.mjs && node scripts/check-sandbox.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

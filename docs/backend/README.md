@@ -27,6 +27,7 @@ The backend is a FastAPI WebSocket orchestration hub that handles:
 
 ## Notes
 
-- The backend now returns explicit error messages if a configured real LLM provider is unavailable.
-- `ws_handler.py` maintains an in-memory `CURRENT_WORKSPACE` object that is used to evolve the active investigation canvas.
+- If the configured LLM provider fails, the scripted planner answers and the sidebar shows why.
+- Each visitor's open case is `current_session().current_workspace` (see `session.py`); `workspace.py` builds, saves and restores it.
+- If Qdrant Cloud is unreachable at startup, saves go to temporary memory and are copied over when it answers.
 - `qdrant_memory.py` supports Gemini embeddings, OpenAI embeddings, and local hashing fallback.

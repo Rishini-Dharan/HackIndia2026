@@ -10,7 +10,7 @@ from connections import ConnectionManager, agent_message
 from models import ContainmentRequest
 from panels import widget
 from session import current_session
-from workspace import finish, remember, show_case, start_saving_case
+from workspace import finish, remember, show_case, start_saving_case, temporary_storage_note
 
 RESULT_TEXT = {"block": "blocked", "rate-limit": f"rate-limited to {anomaly_simulator.RATE_LIMIT_PASS:.0%}",
                "quarantine": "quarantined"}
@@ -90,7 +90,7 @@ async def contain(manager: ConnectionManager, websocket: WebSocket, session_id: 
         await show_case(manager)
         saved = await finish(saving)
         await manager.send_personal(websocket, agent_message(summary + (
-            f"\n\nCase **{case_id}** is marked as neutralized and saved." if saved else
+            f"\n\nCase **{case_id}** is marked as neutralized and saved.{temporary_storage_note()}" if saved else
             f"\n\nCase **{case_id}** is marked as neutralized.\n\n⚠️ It could not be saved to memory, so a restart would lose it.")))
         await anomaly_simulator.open_next_pending_case(manager)
     elif case_open:

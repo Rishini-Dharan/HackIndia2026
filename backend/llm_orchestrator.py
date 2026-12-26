@@ -54,6 +54,10 @@ LLM_PROVIDER = os.getenv("LLM_PROVIDER") or _default_provider()
 LAST_MODE: dict = {"mode": "scripted" if LLM_PROVIDER == "mock" else "llm", "provider": LLM_PROVIDER, "reason": ""}
 
 
+# Memories worth showing the planner: what was found and what the operator did.
+NOTE_CATEGORIES = ("investigations", "mitigation_actions", "incident_actions", "form_submissions")
+
+
 class EmptyAnswer(Exception):
     """The model replied with no text."""
 
@@ -75,11 +79,9 @@ async def _openai_compatible_route(user_text: str, *, api_url: str, api_key: str
     Generic route for any OpenAI-compatible API (OpenAI, Groq, Together, etc.).
     Uses chat completions with tool calling.
     """
-    # Retrieve related memories from Qdrant
-    # Short, relevant context: cases and actions, not raw chat history (which mostly
-    # repeats earlier replies), clipped so a long session can't bloat every call.
-    memories = [m for m in await qdrant_memory.run_async(qdrant_memory.search_memory, user_text, limit=6)
-                if m.get("category") != "chat_history"][:3]
+    # Short, relevant context: cases and actions, clipped so a long session can't bloat every
+    # call. The query itself leaves out chat history, whose repeats would outrank every case.
+    memories = await qdrant_memory.run_async(qdrant_memory.search_memory, user_text, limit=3, category=NOTE_CATEGORIES)
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     if memories:
         # Notes contain text visitors typed, so they never go into the system prompt. JSON
@@ -109,14 +111,14 @@ async def _openai_compatible_route(user_text: str, *, api_url: str, api_key: str
             )
             record_rate_limit_headers(resp.headers, model=model)
             resp.raise_for_status()
-            data = resp.json()
+            completion = resp.json()
     except Exception as e:
         record_call(provider, model, started, time.time(), error=_call_status(e))
         raise  # plan_investigation logs the provider's error code; its full text can quote the visitor
 
-    choice = data["choices"][0]
+    choice = completion["choices"][0]
     cut_off = choice.get("finish_reason") == "length"
-    record_call(provider, model, started, time.time(), data.get("usage"), "output limit reached" if cut_off else "")
+    record_call(provider, model, started, time.time(), completion.get("usage"), "output limit reached" if cut_off else "")
     message = choice["message"]
     results: list[PlannerMessage] = []
 

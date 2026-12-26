@@ -36,6 +36,22 @@ let mockTelemetryTimer: ReturnType<typeof setInterval> | null = null
 // Sandbox bookkeeping
 let proactiveTriggered = false
 let mitigationTime: number | null = null
+const sandboxTimers = new Set<ReturnType<typeof setTimeout>>()
+
+/** A delayed sandbox reply. Cancelled when the live backend takes over, so nothing
+ * simulated can appear there. */
+function sandboxLater(run: () => void, ms: number) {
+  const timer = setTimeout(() => {
+    sandboxTimers.delete(timer)
+    run()
+  }, ms)
+  sandboxTimers.add(timer)
+}
+
+function cancelSandboxTimers() {
+  sandboxTimers.forEach(clearTimeout)
+  sandboxTimers.clear()
+}
 
 function generateId(): string {
   return Math.random().toString(36).substring(2, 10)
@@ -73,7 +89,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
         if (!proactiveTriggered && att.is_threat && !state.blockedIps.has(att.src_ip)) {
           proactiveTriggered = true
           
-          setTimeout(() => {
+          sandboxLater(() => {
             const currentWorkspace = sandboxCase()
 
             const alertMsg: ChatMessage = {
@@ -178,8 +194,10 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
       clearInterval(mockTelemetryTimer)
       mockTelemetryTimer = null
     }
+    cancelSandboxTimers()
     // Drop simulated state so it isn't mixed with live telemetry.
     set({
+      isTyping: false,
       isMockMode: false,
       isSimulating: false,
       activeWorkspace: null,
@@ -383,6 +401,11 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
                 break
               }
 
+              case 'simulation_started': {
+                set({ isSimulating: true })
+                break
+              }
+
               case 'simulation_stopped': {
                 set({ isSimulating: false })
                 break
@@ -417,6 +440,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
     },
 
     disconnect: () => {
+      cancelSandboxTimers()
       if (reconnectTimer) {
         clearTimeout(reconnectTimer)
         reconnectTimer = null
@@ -448,7 +472,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
       }
 
       // Emulate Chat response in local mock mode
-      setTimeout(() => {
+      sandboxLater(() => {
         const { reply, widget, workspace } = sandboxReply(content, get())
 
         const agentMsg: ChatMessage = {
@@ -517,7 +541,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
         set({ blockedIps: nextBlocked })
         
         // Broadcast confirmation
-        setTimeout(() => {
+        sandboxLater(() => {
           const unblockMsg: ChatMessage = {
             id: generateId(),
             type: 'chat',
@@ -563,7 +587,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
         })
 
         // Send confirmation chat message
-        setTimeout(() => {
+        sandboxLater(() => {
           const confirmMsg: ChatMessage = {
             id: generateId(),
             type: 'chat',
@@ -583,10 +607,12 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
         }, 1500)
       }
       else if (action === 'clear_memory') {
+        cancelSandboxTimers()
         proactiveTriggered = false
         mitigationTime = null
         set({
           messages: [],
+          isTyping: false,
           mountedWidgets: [],
           activeWorkspace: null,
           blockedIps: new Set<string>(),
@@ -636,7 +662,6 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
         const threatIps = state.activeWorkspace?.layout.find(w => w.component === 'MitigationAction')?.props.threatIps
         switch (stage) {
           case 'attack':
-            set({ isSimulating: true })
             return state.sendAction({ action: 'simulate_attack' })
           case 'triage': return state.sendMessage('Open the incident triage board')
           case 'comparison': return state.sendMessage('Compare with the baseline')
@@ -690,7 +715,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
         }
         case 'triage': {
           const triageWidget = {
-            id: `triage-${Math.floor(Math.random() * 9000) + 1000}`,
+            id: active ? 'triage-board' : `triage-${generateId()}`,
             component: "IncidentTriageBoard",
             props: {
               title: "Incident Triage Board",
@@ -700,9 +725,11 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => {
             mountedAt: Date.now()
           }
 
+          // The case stays open: the later steps work on it.
+          const layout = active ? withWidget(active.layout, triageWidget) : [triageWidget]
           set({
-            activeWorkspace: null,
-            mountedWidgets: [triageWidget],
+            activeWorkspace: active && { ...active, layout },
+            mountedWidgets: layout,
             messages: [
               ...state.messages,
               { id: generateId(), type: 'chat', role: 'user', content: 'Open incident triage board', timestamp: Date.now() },

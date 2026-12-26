@@ -3,24 +3,29 @@ Q-Guardian OS — Stateful Vector Memory (Qdrant Client & Gemini Embeddings)
 
 Saves and retrieves security context, historical operator actions,
 system loads, and conversational messages to and from Qdrant.
-Falls back to a local in-memory Qdrant database if connection to the cloud instance fails.
+If the cloud instance is unreachable at startup, saves go to temporary memory and are copied
+over once it answers.
 Uses Gemini's text-embedding-004 API for ultra-fast high-quality vector embeddings,
 or falls back to deterministic local hashing vectors.
 """
 
 import asyncio
+import atexit
 import contextvars
 import os
 import hashlib
 import threading
+from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import nullcontext
-from typing import Any, Callable, TypeVar
+from contextlib import AbstractContextManager, nullcontext
+from typing import Any, Callable, TypeVar, cast
 import numpy as np
 import httpx
 from qdrant_client import QdrantClient
-from qdrant_client.models import Condition, Distance, FieldCondition, Filter, MatchValue, PointStruct, VectorParams
+from qdrant_client.models import (Condition, Direction, Distance, FieldCondition, Filter, FilterSelector, MatchAny, MatchValue,
+                                  OrderBy, PayloadSchemaType, PointStruct, VectorParams)
 
+from log_privacy import error_name
 from settings import settings
 
 T = TypeVar("T")
@@ -50,23 +55,50 @@ else:
 # hashing vs 3072-d Gemini) never collides with an existing collection.
 COLLECTION_NAME = f"qguardian_memory_{EMBEDDING_DIM}"
 
-# Setup Qdrant Client with fallback
+CLOUD_CONFIGURED = bool(QDRANT_URL and QDRANT_API_KEY)
+
+
+class MemoryUnavailable(Exception):
+    """Saved data could not be read, which is not the same as nothing being saved."""
+
+
+def _connect_to_cloud() -> QdrantClient:
+    client = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY, timeout=settings.qdrant_timeout_seconds)
+    client.get_collections()  # the constructor doesn't connect
+    return client
+
+
+def _prepare_collection(client: QdrantClient) -> None:
+    if COLLECTION_NAME not in [c.name for c in client.get_collections().collections]:
+        client.create_collection(
+            collection_name=COLLECTION_NAME,
+            vectors_config=VectorParams(size=EMBEDDING_DIM, distance=Distance.COSINE),
+        )
+        print(f"[QDRANT] Collection '{COLLECTION_NAME}' created with size {EMBEDDING_DIM}")
+    # Filtered queries (per-visitor memory, investigations) need payload indexes
+    # on Qdrant Cloud clusters running in strict mode. Creating one twice is a no-op.
+    for field_name in ("client_id", "category"):
+        client.create_payload_index(COLLECTION_NAME, field_name=field_name, field_schema=PayloadSchemaType.KEYWORD)
+    client.create_payload_index(COLLECTION_NAME, field_name="timestamp",  # newest case first
+                                field_schema=PayloadSchemaType.DATETIME)
+
+
 _remote_client: QdrantClient | None = None
 STORE = "in-memory"  # reported by /health: qdrant-cloud, local-disk or in-memory
-if QDRANT_URL and QDRANT_API_KEY:
+if CLOUD_CONFIGURED:
     try:
-        print(f"[QDRANT] Attempting connection to remote instance: {QDRANT_URL}")
-        client_candidate = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY, timeout=settings.qdrant_timeout_seconds)
-        # Ping the collections to test connection
-        client_candidate.get_collections()
-        _remote_client = client_candidate
+        _remote_client = _connect_to_cloud()
         STORE = "qdrant-cloud"
         print("[QDRANT] Connected to Qdrant Cloud cluster successfully.")
     except Exception as e:
-        print(f"[QDRANT] Remote connection failed: {type(e).__name__}. Falling back to a local store.")
+        print(f"[QDRANT] Remote connection failed: {error_name(e)}. Using temporary memory until it answers.")
 
 if _remote_client is not None:
     qdrant_client = _remote_client
+elif CLOUD_CONFIGURED:
+    # Not the on-disk store: its contents are copied to the cloud on reconnect, and old local
+    # files could bring back cases a visitor has since deleted.
+    qdrant_client = QdrantClient(":memory:")
 else:
     # On-disk local store so saved investigations survive a backend restart.
     # QDRANT_PATH=":memory:" keeps everything in RAM (used by the tests).
@@ -76,39 +108,54 @@ else:
         path=local_path, force_disable_check_same_thread=True)  # used from worker threads, guarded by _LOCK
     STORE = "in-memory" if local_path == ":memory:" else "local-disk"
 
-import atexit
-
 # Close explicitly; the client's __del__ runs too late at interpreter shutdown and errors.
-atexit.register(qdrant_client.close)
+atexit.register(lambda: qdrant_client.close())
 
-# Initialize collection if not exists
 try:
-    collections = qdrant_client.get_collections().collections
-    collection_names = [c.name for c in collections]
-    if COLLECTION_NAME not in collection_names:
-        qdrant_client.create_collection(
-            collection_name=COLLECTION_NAME,
-            vectors_config=VectorParams(size=EMBEDDING_DIM, distance=Distance.COSINE),
-        )
-        print(f"[QDRANT] Collection '{COLLECTION_NAME}' created with size {EMBEDDING_DIM}")
-    else:
-        print(f"[QDRANT] Collection '{COLLECTION_NAME}' already exists.")
-    # Filtered queries (per-visitor memory, investigations) need payload indexes
-    # on Qdrant Cloud clusters running in strict mode. Creating one twice is a no-op.
-    from qdrant_client.models import PayloadSchemaType
-    for field_name in ("client_id", "category"):
-        qdrant_client.create_payload_index(COLLECTION_NAME, field_name=field_name,
-                                           field_schema=PayloadSchemaType.KEYWORD)
-    qdrant_client.create_payload_index(COLLECTION_NAME, field_name="timestamp",  # newest case first
-                                       field_schema=PayloadSchemaType.DATETIME)
+    _prepare_collection(qdrant_client)
 except Exception as e:
-    print(f"[QDRANT] Warning initializing collection: {e}")
+    print(f"[QDRANT] Warning initializing collection: {error_name(e)}")
 
 
 # Calls run in worker threads. The local store is not thread-safe, so it needs a lock; the
 # cloud client is plain HTTP, and locking it would make visitors wait for each other.
-_LOCK = nullcontext() if STORE == "qdrant-cloud" else threading.RLock()
+_LOCK: AbstractContextManager[Any] = nullcontext() if STORE == "qdrant-cloud" else threading.RLock()
 _WORKERS = ThreadPoolExecutor(max_workers=settings.memory_workers, thread_name_prefix="qg-memory")
+
+
+def storage_is_temporary() -> bool:
+    """The cloud store is configured but unreachable, so saves would not survive a restart."""
+    return CLOUD_CONFIGURED and STORE != "qdrant-cloud"
+
+
+def reconnect_to_cloud() -> None:
+    """Move what was saved during the outage to the cloud and switch to it. Raises when the
+    cloud is still unreachable. Holding the lock keeps new saves from missing the copy."""
+    global qdrant_client, STORE, _LOCK
+    cloud = _connect_to_cloud()
+    _prepare_collection(cloud)
+    with _LOCK:
+        temporary, offset = qdrant_client, None
+        while True:
+            points, offset = temporary.scroll(COLLECTION_NAME, limit=100, offset=offset, with_payload=True, with_vectors=True)
+            if points:
+                cloud.upsert(COLLECTION_NAME, points=[
+                    PointStruct(id=p.id, vector=cast(Any, p.vector), payload=p.payload or {}) for p in points])
+            if offset is None:
+                break
+        qdrant_client, STORE, _LOCK = cloud, "qdrant-cloud", nullcontext()
+    temporary.close()
+    print("[QDRANT] Qdrant Cloud is back; saves made during the outage were copied to it.")
+
+
+async def keep_trying_cloud() -> None:
+    """Background task: does nothing unless the server started without its cloud store."""
+    while storage_is_temporary():
+        await asyncio.sleep(settings.qdrant_retry_seconds)
+        try:
+            await asyncio.to_thread(reconnect_to_cloud)
+        except Exception as e:
+            print(f"[QDRANT] Cloud still unreachable: {error_name(e)}")
 
 
 def submit(fn: Callable[..., T], *args: Any, **kwargs: Any) -> Future[T]:
@@ -215,10 +262,11 @@ def _client_id() -> str:
     return current_client_id()
 
 
-def _scope(category: str | None = None) -> Filter:
+def _scope(category: str | Sequence[str] | None = None) -> Filter:
     must: list[Condition] = [FieldCondition(key="client_id", match=MatchValue(value=_client_id()))]
     if category:
-        must.append(FieldCondition(key="category", match=MatchValue(value=category)))
+        must.append(FieldCondition(key="category", match=(
+            MatchValue(value=category) if isinstance(category, str) else MatchAny(any=list(category)))))
     return Filter(must=must)
 
 
@@ -243,11 +291,11 @@ def add_memory(text: str, category: str, metadata: dict | None = None) -> bool:
             )
         return True
     except Exception as e:
-        print(f"[QDRANT] Error adding memory: {e}")
+        print(f"[QDRANT] Error adding memory: {error_name(e)}")
         return False
 
 
-def search_memory(query: str, limit: int = 5, category: str | None = None) -> list[dict]:
+def search_memory(query: str, limit: int = 5, category: str | Sequence[str] | None = None) -> list[dict]:
     """Searches vector database for relevant state facts/events."""
     try:
         vector = get_embedding(query)
@@ -264,20 +312,19 @@ def search_memory(query: str, limit: int = 5, category: str | None = None) -> li
         
         return [hit.payload for hit in results.points if hit.payload]
     except Exception as e:
-        print(f"[QDRANT] Error searching memory: {e}")
+        print(f"[QDRANT] Error searching memory: {error_name(e)}")
         return []
 
 
 def clear_memories() -> bool:
-    """Deletes the active visitor's memories only. False when the store refused."""
-    from qdrant_client.models import FilterSelector
+    """Deletes the active visitor's memories only. False when some could not be deleted."""
     try:
         with _LOCK:
             qdrant_client.delete(collection_name=COLLECTION_NAME, points_selector=FilterSelector(filter=_scope()))
-        print("[QDRANT] Cleared memories for this session.")
-        return True
+        # During an outage only the temporary copy is gone; older cases are still in the cloud.
+        return not storage_is_temporary()
     except Exception as e:
-        print(f"[QDRANT] Error clearing memories: {e}")
+        print(f"[QDRANT] Error clearing memories: {error_name(e)}")
         return False
 
 
@@ -329,8 +376,8 @@ def get_active_investigations() -> list[dict]:
 
 
 def get_latest_investigation() -> dict | None:
-    """Most recently saved investigation, by timestamp (not by vector similarity)."""
-    from qdrant_client.models import Direction, OrderBy
+    """Most recently saved investigation, by timestamp (not by vector similarity). Raises
+    MemoryUnavailable when that can't be known."""
     try:
         with _LOCK:
             newest, _ = qdrant_client.scroll(
@@ -342,6 +389,8 @@ def get_latest_investigation() -> dict | None:
                 with_vectors=False,
             )
     except Exception as e:
-        print(f"[QDRANT] Error reading the latest investigation: {e}")
-        return None
+        print(f"[QDRANT] Error reading the latest investigation: {error_name(e)}")
+        raise MemoryUnavailable from None
+    if not newest and storage_is_temporary():
+        raise MemoryUnavailable
     return newest[0].payload if newest else None

@@ -42,6 +42,9 @@ class Session:
     blocked_ips: set = field(default_factory=set)
     mitigation_time: float | None = None
     recent_events: deque[tuple[float, ClassifiedEvent]] = field(default_factory=lambda: deque(maxlen=1000))
+    # Kept apart from recent_events, where ordinary traffic would push them out within minutes.
+    recent_detections: deque[tuple[float, ClassifiedEvent]] = field(
+        default_factory=lambda: deque(maxlen=settings.max_recent_detections))
     detector: MLAnomalyDetector = field(default_factory=MLAnomalyDetector)
     last_seen: float = field(default_factory=time.time)
     chat_times: deque = field(default_factory=deque)

@@ -3,27 +3,29 @@
 Q-Guardian OS — Demo Attack Script
 
 Connects to the WebSocket backend and simulates a judge's demo flow:
-  1. Opens the chat, requests live traffic monitoring.
-  2. Requests threat topology analysis.
-  3. Requests mitigation controls.
-  4. Floods simulated anomaly telemetry for visual impact.
+  1. Opens the chat.
+  2. Requests live traffic monitoring.
+  3. Simulates an attack and counts the detections.
+  4. Requests the threat topology.
+  5. Requests mitigation controls.
+
+Exits with an error if a requested widget never appears.
 
 Usage:
     python demo-attack.py [--url ws://localhost:8000/ws/chat] [--flood-duration 10]
 
-No external dependencies beyond Python 3.10+ standard library.
-Uses the built-in `asyncio` and `websockets`-compatible raw WebSocket.
+Needs Python 3.10+ and the `websockets` package.
 """
 
 import asyncio
 import json
 import sys
 import time
-import random
 
 # ── Configuration ────────────────────────────────────────────────
 WS_URL = "ws://localhost:8000/ws/chat"
-FLOOD_DURATION = 10  # seconds of telemetry flood
+FLOOD_DURATION = 10  # seconds of simulated attack
+REPLY_SECONDS = 6  # how long to wait for the answer to each request
 
 for i, arg in enumerate(sys.argv):
     if arg == "--url" and i + 1 < len(sys.argv):
@@ -61,7 +63,6 @@ async def run_demo():
     """Main demo sequence."""
     print_banner()
 
-    # We use the websockets library if available, else fall back to a raw approach
     try:
         import websockets
     except ImportError:
@@ -74,101 +75,57 @@ async def run_demo():
     async with websockets.connect(WS_URL) as ws:
         print(color("[1/5] ✅ Connected!", "green"))
 
-        # Helper to read all pending messages
-        async def drain_messages(timeout: float = 2.0):
+        async def read_for(seconds: float, show: bool = True) -> list[dict]:
+            """Every message that arrives in this time. Telemetry never pauses, so waiting
+            for a quiet moment would wait forever."""
             messages = []
-            try:
-                while True:
-                    msg = await asyncio.wait_for(ws.recv(), timeout=timeout)
-                    data = json.loads(msg)
-                    messages.append(data)
-
-                    if data.get("type") == "chat":
-                        role = data.get("role", "?")
-                        content = data.get("content", "")[:120]
-                        print(color(f"  [{role.upper()}] {content}", "dim"))
-                    elif data.get("type") == "widget":
-                        comp = data.get("component", "?")
-                        action = data.get("action", "?")
-                        print(color(f"  [WIDGET] {action.upper()} → {comp}", "magenta"))
-                    elif data.get("type") == "telemetry":
-                        pass  # silent during drain
-            except (asyncio.TimeoutError, Exception):
-                pass
+            deadline = time.monotonic() + seconds
+            while (left := deadline - time.monotonic()) > 0:
+                try:
+                    data = json.loads(await asyncio.wait_for(ws.recv(), timeout=left))
+                except asyncio.TimeoutError:
+                    break
+                messages.append(data)
+                if show and data.get("type") == "chat":
+                    print(color(f"  [{data.get('role', '?').upper()}] {data.get('content', '')[:120]}", "dim"))
+                elif show and data.get("type") == "widget":
+                    print(color(f"  [WIDGET] {data.get('action', '?').upper()} → {data.get('component', '?')}", "magenta"))
             return messages
 
-        # ── Step 1: Welcome message ──────────────────────────────
-        await drain_messages(2.0)
+        missing: list[str] = []
 
-        # ── Step 2: Request Live Traffic ─────────────────────────
-        print(color("\n[2/5] Sending: 'Show me live network traffic'...", "cyan"))
-        await ws.send(json.dumps({"type": "chat", "content": "Show me live network traffic"}))
-        await asyncio.sleep(1)
-        msgs = await drain_messages(3.0)
-        widget_mounts = [m for m in msgs if m.get("type") == "widget" and m.get("action") == "mount"]
-        if widget_mounts:
-            print(color(f"[2/5] ✅ LiveTrafficChart mounted! (id: {widget_mounts[0].get('id', '?')})", "green"))
-        else:
-            print(color("[2/5] ⚠️  No widget mount received", "yellow"))
+        async def ask(step: int, text: str, component: str) -> None:
+            print(color(f"\n[{step}/5] Sending: '{text}'...", "cyan"))
+            await ws.send(json.dumps({"type": "chat", "content": text}))
+            replies = await read_for(REPLY_SECONDS)
+            mounted = next((m for m in replies if m.get("type") == "widget" and m.get("component") == component), None)
+            if mounted:
+                print(color(f"[{step}/5] ✅ {component} mounted (id: {mounted.get('id', '?')})", "green"))
+            else:
+                missing.append(component)
+                print(color(f"[{step}/5] ⚠️  {component} was not mounted within {REPLY_SECONDS}s", "yellow"))
 
-        await asyncio.sleep(2)
+        await read_for(2)  # welcome message
+        await ask(2, "Show me live network traffic", "LiveTrafficChart")
 
-        # ── Step 3: Request Threat Topology ──────────────────────
-        print(color("\n[3/5] Sending: 'Analyze the threat topology'...", "cyan"))
-        await ws.send(json.dumps({"type": "chat", "content": "Analyze the threat topology"}))
-        await asyncio.sleep(1)
-        msgs = await drain_messages(3.0)
-        widget_mounts = [m for m in msgs if m.get("type") == "widget" and m.get("action") == "mount"]
-        if widget_mounts:
-            nodes = widget_mounts[0].get("props", {}).get("nodes", [])
-            edges = widget_mounts[0].get("props", {}).get("edges", [])
-            print(color(f"[3/5] ✅ ThreatTopology mounted! ({len(nodes)} nodes, {len(edges)} edges)", "green"))
-        else:
-            print(color("[3/5] ⚠️  No widget mount received", "yellow"))
+        # ── Step 3: Simulated attack ─────────────────────────────
+        print(color(f"\n[3/5] Simulating an attack for {FLOOD_DURATION}s...", "cyan"))
+        await ws.send(json.dumps({"type": "action", "payload": {"action": "simulate_attack"}}))
+        events = [m["data"] for m in await read_for(FLOOD_DURATION, show=False) if m.get("type") == "telemetry"]
+        threats = sum(bool(event.get("is_threat")) for event in events)
+        print(color(f"[3/5] Received {len(events)} telemetry events, {threats} flagged as threats.", "green"))
 
-        await asyncio.sleep(2)
+        # These need an attacker, so they come after the attack.
+        await ask(4, "Analyze the threat topology", "ThreatTopology")
+        await ask(5, "Mitigate the DDoS attack immediately", "MitigationAction")
+        await ws.send(json.dumps({"type": "action", "payload": {"action": "stop_simulation"}}))
 
-        # ── Step 4: Request Mitigation ───────────────────────────
-        print(color("\n[4/5] Sending: 'Mitigate the DDoS attack immediately'...", "cyan"))
-        await ws.send(json.dumps({"type": "chat", "content": "Mitigate the DDoS attack immediately"}))
-        await asyncio.sleep(1)
-        msgs = await drain_messages(3.0)
-        widget_mounts = [m for m in msgs if m.get("type") == "widget" and m.get("action") == "mount"]
-        if widget_mounts:
-            ips = widget_mounts[0].get("props", {}).get("threatIps", [])
-            print(color(f"[4/5] ✅ MitigationAction mounted! ({len(ips)} threat IPs)", "green"))
-        else:
-            print(color("[4/5] ⚠️  No widget mount received", "yellow"))
-
-        await asyncio.sleep(1)
-
-        # ── Step 5: Flood Telemetry ──────────────────────────────
-        print(color(f"\n[5/5] Flooding telemetry for {FLOOD_DURATION}s...", "cyan"))
-        telemetry_count = 0
-        start = time.time()
-
-        while time.time() - start < FLOOD_DURATION:
-            # Drain any incoming messages silently
-            try:
-                while True:
-                    await asyncio.wait_for(ws.recv(), timeout=0.1)
-            except (asyncio.TimeoutError, Exception):
-                pass
-
-            telemetry_count += 1
-            elapsed = int(time.time() - start)
-            sys.stdout.write(color(f"\r  ⚡ {telemetry_count} ticks | {elapsed}s / {FLOOD_DURATION}s", "yellow"))
-            sys.stdout.flush()
-            await asyncio.sleep(0.5)
-
-        print(color(f"\n[5/5] ✅ Flood complete. {telemetry_count} telemetry ticks received.", "green"))
-
-        # ── Summary ──────────────────────────────────────────────
         print(color("\n" + "═" * 52, "cyan"))
-        print(color("  🛡️  DEMO COMPLETE — All widget mounts verified!", "bold"))
-        print(color("═" * 52, "cyan"))
-        print(color(f"\n  Open http://localhost:5173 to see the live dashboard.", "green"))
-        print(color(f"  The widgets are interactive — try isolating IPs!\n", "dim"))
+        if missing:
+            print(color(f"  DEMO FINISHED WITH PROBLEMS: no {', '.join(missing)}", "red"))
+            sys.exit(1)
+        print(color("  🛡️  DEMO COMPLETE — every widget mounted", "bold"))
+        print(color("  Open http://localhost:5173 to try it in the browser.\n", "dim"))
 
 
 if __name__ == "__main__":
